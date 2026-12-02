@@ -18,6 +18,15 @@ moved for the other quality. The downbeat step depends only on the context, so
 one global pass per (pair, layer) serves all 24 candidates through the local
 decoder.
 
+Whole-bar readout (--readout bar, or both, the default). The downbeat step
+alone can be thin (a bass root, or only drums), which makes major/minor or
+all 24 versions identical. So the 24 versions of the WHOLE real next bar are
+also scored: the global sequence is context + candidate bar, teacher-forced,
+and the NLL is summed over its 16 steps (pad ignored, as in training). The
+patch stays at the pre-downbeat position; later steps read it via attention.
+Diagnostics per pair: pitch classes on the downbeat and in the bar, and
+whether the unpatched best two candidates tie.
+
 Pair types (base and source always have the same number of context bars):
 
   key            source = base transposed by d semitones (1..6 either way),
@@ -35,7 +44,8 @@ Pair types (base and source always have the same number of context bars):
 Models: hosts only (no adapter) -- base, finetune, random init.
 
 Metrics per (model, pair type, layer), for trained and held-out tonics:
-  base_acc   unpatched base predicts its rule chord (the model's own knowledge)
+  base_acc   unpatched base predicts its rule chord (the model's own knowledge);
+             a k-way tie for best that includes it counts 1/k
   src_acc    unpatched source predicts its rule chord
   iia        patched base predicts the counterfactual chord
   iia_cond   the same, over pairs where base_acc and src_acc both hold
@@ -191,17 +201,12 @@ def proc(net, raw):
 
 
 @torch.no_grad()
-def global_pass(net, ctx_proc, patch=None):
-    """Hidden states (B, T+1, H) per layer, 0..L, over sos + the context steps.
+def run_global(net, h, patch=None):
+    """Global transformer over prebuilt inputs h (B, T, H) (sos first).
 
     patch = (layer, pos, values (B, H)): overwrite that layer's output at
     position pos before the layers above read it (layer 0 = the input
-    sequence). Returns the tuple of hidden states."""
-    B, T, _ = ctx_proc.shape
-    h, _ = net.local_encode(ctx_proc)
-    h = h.view(B, T, -1)
-    sos = net.global_sos.view(1, 1, -1).expand(B, 1, -1)
-    h = torch.cat([sos, h], dim=1)                 # position t sees steps < t
+    sequence). Returns the tuple of hidden states, 0..L."""
     handle = None
     if patch is not None:
         layer, pos, val = patch
@@ -221,6 +226,49 @@ def global_pass(net, ctx_proc, patch=None):
         if handle is not None:
             handle.remove()
     return out.hidden_states
+
+
+@torch.no_grad()
+def global_pass(net, ctx_proc, patch=None):
+    """Hidden states (B, T+1, H) per layer, 0..L, over sos + the context steps."""
+    B, T, _ = ctx_proc.shape
+    h, _ = net.local_encode(ctx_proc)
+    h = h.view(B, T, -1)
+    sos = net.global_sos.view(1, 1, -1).expand(B, 1, -1)
+    return run_global(net, torch.cat([sos, h], dim=1), patch)
+
+
+@torch.no_grad()
+def bar_nll(net, ctx_proc, cand_proc, patch=None, chunk=2048):
+    """(B, 24) teacher-forced NLL of each candidate's WHOLE next bar.
+
+    ctx_proc (B, T, S); cand_proc (B, 24, 16, S). The global sequence is
+    sos + context + candidate steps 0..14, so positions T..T+15 predict the
+    candidate's 16 steps; position T (the pre-downbeat step) depends only on
+    the context, which is where a patch goes. Pad tokens are ignored, as in
+    training. A patch value (B, H) is shared by the base's 24 candidates."""
+    B, T, S = ctx_proc.shape
+    C = cand_proc.shape[1]
+    hc, _ = net.local_encode(ctx_proc)
+    hc = hc.view(B, 1, T, -1).expand(B, C, T, -1).reshape(B * C, T, -1)
+    hk, ek = net.local_encode(cand_proc.reshape(B * C, BAR, S))
+    hk = hk.view(B * C, BAR, -1)
+    sos = net.global_sos.view(1, 1, -1).expand(B * C, 1, -1)
+    h = torch.cat([sos, hc, hk[:, :-1]], dim=1)          # (B*C, T+16, H)
+    if patch is not None:
+        layer, pos, val = patch
+        patch = (layer, pos, val.repeat_interleave(C, dim=0))
+    g = run_global(net, h, patch)[-1][:, T:]              # (B*C, 16, H)
+    g = g.reshape(B * C * BAR, -1)
+    tgt = cand_proc.reshape(B * C * BAR, S)
+    nll = torch.empty(B * C * BAR, device=g.device)
+    for a in range(0, len(g), chunk):
+        logits = net.local_decode(g[a:a + chunk], ek[a:a + chunk])
+        y = tgt[a:a + chunk]
+        ce = F.cross_entropy(logits.reshape(-1, logits.shape[-1]).float(), y.reshape(-1),
+                             ignore_index=net.tokenizer.pad_token, reduction='none')
+        nll[a:a + chunk] = ce.view(len(y), S).sum(-1)
+    return nll.view(B, C, BAR).sum(-1)
 
 
 @torch.no_grad()
@@ -248,6 +296,41 @@ def candidates(net, next_bars, rules, device):
     return proc(net, raw.view(B * N_CHORDS, 1, -1)).view(B, N_CHORDS, -1)
 
 
+def bar_candidates(net, next_bars, rules, device):
+    """(B, 24, 16, S) preprocessed whole next bars, re-voiced to each chord."""
+    bars = []
+    for bar, r in zip(next_bars, rules):
+        bars.append(torch.stack([candidate_bar(bar, r, c) for c in range(N_CHORDS)]))
+    raw = torch.stack(bars).to(device)               # (B, 24, 16, P*4)
+    B = raw.shape[0]
+    out = proc(net, raw.view(B * N_CHORDS, BAR, -1))
+    return out.view(B, N_CHORDS, BAR, -1)
+
+
+def n_pitch_classes(steps: torch.Tensor) -> int:
+    """Distinct pitch classes among the pitched (non-drum, non-pad) notes."""
+    x = steps.long().view(-1, 4)
+    prog, pitch = x[:, 0], x[:, 1]
+    pitched = (pitch != 255) & (prog != 254) & (prog != 127)
+    return int(torch.unique(pitch[pitched] % 12).numel())
+
+
+def credit(nll: torch.Tensor, target: list, eps: float = 1e-3) -> list:
+    """Per row: 1/k if target is among the k candidates within eps nats of
+    the best, else 0. Identical candidates (a thin downbeat) score the same,
+    and an argmin would hand the win to whichever comes first in the list."""
+    best = nll.min(-1, keepdim=True).values
+    tied = (nll - best) < eps                          # (B, 24)
+    k = tied.sum(-1)
+    return [float(tied[j, t]) / float(k[j]) for j, t in enumerate(target)]
+
+
+def is_tie(nll: torch.Tensor, eps: float = 1e-3) -> list:
+    """Per row: the two best candidates are within eps nats (no preference)."""
+    top2 = torch.topk(-nll, 2, dim=-1).values
+    return ((top2[:, 0] - top2[:, 1]) < eps).int().tolist()
+
+
 # ---------------------------------------------------------------------------
 
 def main():
@@ -264,6 +347,11 @@ def main():
     p.add_argument('--batch_size', type=int, default=32)
     p.add_argument('--minor_pattern', default='harmonic')
     p.add_argument('--seed', type=int, default=0)
+    p.add_argument('--readout', choices=['downbeat', 'bar', 'both'], default='both',
+                   help='score the 24 candidates on the downbeat step only, the whole '
+                        'next bar (16 steps, teacher-forced), or both')
+    p.add_argument('--bar_batch', type=int, default=8,
+                   help='pairs per batch for the whole-bar readout (x24 sequences)')
     p.add_argument('--allow_cpu', action='store_true')
     args = p.parse_args()
 
@@ -277,47 +365,65 @@ def main():
                        args.max_spans, args.seed)
     pos = args.ctx_bars * BAR                         # predicts the downbeat
 
+    readouts = ['downbeat', 'bar'] if args.readout == 'both' else [args.readout]
+    for q in pairs:                                   # thin-bar diagnostics
+        q['npc_downbeat'] = n_pitch_classes(q['base_cand'][0])
+        q['npc_bar'] = n_pitch_classes(q['base_cand'])
+
     rows = []
     for item in args.model:
         name, spec = item.split('=', 1)
         print(f'  {name}:')
         net = load_net(spec, args.model_size).to(device).eval()
         L1 = net.num_layers + 1
-        for a in range(0, len(pairs), args.batch_size):
-            ch = pairs[a:a + args.batch_size]
-            b_ctx = proc(net, torch.stack([q['base'] for q in ch]).to(device))
-            s_ctx = proc(net, torch.stack([q['src'] for q in ch]).to(device))
-            b_cand = candidates(net, [q['base_cand'] for q in ch],
-                                [q['base_rule'] for q in ch], device)
-            s_cand = candidates(net, [q['src_cand'] for q in ch],
-                                [q['src_rule'] for q in ch], device)
-            hb = global_pass(net, b_ctx)
-            hs = global_pass(net, s_ctx)
-            nb = downbeat_nll(net, hb[-1][:, pos], b_cand)        # (B, 24)
-            ns = downbeat_nll(net, hs[-1][:, pos], s_cand)
-            lp0 = F.log_softmax(-nb, -1)
-            base_pred, src_pred = nb.argmin(-1).tolist(), ns.argmin(-1).tolist()
-            for layer in range(L1):
-                hp = global_pass(net, b_ctx, patch=(layer, pos, hs[layer][:, pos]))
-                npt = downbeat_nll(net, hp[-1][:, pos], b_cand)
-                lp = F.log_softmax(-npt, -1)
-                pred = npt.argmin(-1).tolist()
-                for j, q in enumerate(ch):
-                    rows.append(dict(
-                        model=name, type=q['type'], layer=layer,
-                        tonic=CHORD_NAMES[q['tonic']], heldout=q['heldout'],
-                        split=q['split'], span=q['span'], shift=q['shift'],
-                        base_rule=CHORD_NAMES[q['base_rule']],
-                        cf=CHORD_NAMES[q['cf']],
-                        base_pred=CHORD_NAMES[base_pred[j]],
-                        src_pred=CHORD_NAMES[src_pred[j]],
-                        patched_pred=CHORD_NAMES[pred[j]],
-                        base_ok=int(base_pred[j] == q['base_rule']),
-                        src_ok=int(src_pred[j] == q['src_rule']),
-                        iia=int(pred[j] == q['cf']),
-                        dlogp=float(lp[j, q['cf']] - lp0[j, q['cf']])))
-            if (a // args.batch_size) % 20 == 0:
-                print(f'    {a + len(ch)}/{len(pairs)} pairs', flush=True)
+        for ro in readouts:
+            bs = args.batch_size if ro == 'downbeat' else args.bar_batch
+            if ro == 'downbeat':
+                cands = candidates
+                score = lambda ctx, hid, cand, patch=None: downbeat_nll(
+                    net, (hid if patch is None else global_pass(net, ctx, patch=patch))[-1][:, pos], cand)
+            else:
+                cands = bar_candidates
+                score = lambda ctx, hid, cand, patch=None: bar_nll(net, ctx, cand, patch=patch)
+            print(f'    readout {ro}', flush=True)
+            for a in range(0, len(pairs), bs):
+                ch = pairs[a:a + bs]
+                b_ctx = proc(net, torch.stack([q['base'] for q in ch]).to(device))
+                s_ctx = proc(net, torch.stack([q['src'] for q in ch]).to(device))
+                b_cand = cands(net, [q['base_cand'] for q in ch],
+                               [q['base_rule'] for q in ch], device)
+                s_cand = cands(net, [q['src_cand'] for q in ch],
+                               [q['src_rule'] for q in ch], device)
+                hb = global_pass(net, b_ctx)
+                hs = global_pass(net, s_ctx)
+                nb = score(b_ctx, hb, b_cand)                      # (B, 24)
+                ns = score(s_ctx, hs, s_cand)
+                lp0 = F.log_softmax(-nb, -1)
+                base_pred, src_pred = nb.argmin(-1).tolist(), ns.argmin(-1).tolist()
+                base_tie = is_tie(nb)
+                base_cr = credit(nb, [q['base_rule'] for q in ch])
+                src_cr = credit(ns, [q['src_rule'] for q in ch])
+                for layer in range(L1):
+                    npt = score(b_ctx, None, b_cand, patch=(layer, pos, hs[layer][:, pos]))
+                    lp = F.log_softmax(-npt, -1)
+                    pred = npt.argmin(-1).tolist()
+                    cf_cr = credit(npt, [q['cf'] for q in ch])
+                    for j, q in enumerate(ch):
+                        rows.append(dict(
+                            model=name, readout=ro, type=q['type'], layer=layer,
+                            tonic=CHORD_NAMES[q['tonic']], heldout=q['heldout'],
+                            split=q['split'], span=q['span'], shift=q['shift'],
+                            npc_downbeat=q['npc_downbeat'], npc_bar=q['npc_bar'],
+                            base_tie=base_tie[j],
+                            base_rule=CHORD_NAMES[q['base_rule']],
+                            cf=CHORD_NAMES[q['cf']],
+                            base_pred=CHORD_NAMES[base_pred[j]],
+                            src_pred=CHORD_NAMES[src_pred[j]],
+                            patched_pred=CHORD_NAMES[pred[j]],
+                            base_ok=base_cr[j], src_ok=src_cr[j], iia=cf_cr[j],
+                            dlogp=float(lp[j, q['cf']] - lp0[j, q['cf']])))
+                if (a // bs) % 20 == 0:
+                    print(f'    {a + len(ch)}/{len(pairs)} pairs', flush=True)
         del net
         if device.type == 'cuda':
             torch.cuda.empty_cache()
@@ -332,13 +438,15 @@ def main():
     groups = collections.defaultdict(list)
     for r in rows:
         for part in ('all', 'held-out' if r['heldout'] else 'trained'):
-            groups[(r['model'], r['type'], part, r['layer'])].append(r)
+            groups[(r['model'], r['readout'], r['type'], part, r['layer'])].append(r)
     summ = []
-    for (m, t, part, layer), rs in sorted(groups.items(),
-                                          key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], kv[0][3])):
-        cond = [r for r in rs if r['base_ok'] and r['src_ok']]
-        summ.append(dict(model=m, type=t, part=part, layer=layer, n=len(rs),
+    for (m, ro, t, part, layer), rs in sorted(groups.items()):
+        cond = [r for r in rs if r['base_ok'] == 1 and r['src_ok'] == 1]
+        summ.append(dict(model=m, readout=ro, type=t, part=part, layer=layer, n=len(rs),
                          base_acc=np.mean([r['base_ok'] for r in rs]),
+                         base_tie=np.mean([r['base_tie'] for r in rs]),
+                         thin_downbeat=np.mean([r['npc_downbeat'] < 3 for r in rs]),
+                         empty_downbeat=np.mean([r['npc_downbeat'] == 0 for r in rs]),
                          src_acc=np.mean([r['src_ok'] for r in rs]),
                          iia=np.mean([r['iia'] for r in rs]),
                          n_cond=len(cond),
@@ -351,15 +459,23 @@ def main():
         wr.writerows(summ)
     print(f'wrote {out2}\n')
 
-    print('IIA by layer (all tonics); base_acc = unpatched model picks the rule chord')
-    for m in dict.fromkeys(r['model'] for r in rows):
-        for t in ('key', 'phase', 'phase_after_I'):
-            ss = [s for s in summ if s['model'] == m and s['type'] == t and s['part'] == 'all']
-            if not ss:
-                continue
-            print(f'  {m:<9}{t:<14} base_acc {ss[0]["base_acc"]:.2f}  src_acc {ss[0]["src_acc"]:.2f}  '
-                  f'n {ss[0]["n"]}  IIA: ' + ' '.join(f'{s["iia"]:.2f}' for s in ss))
-
+    print('IIA by layer (all tonics); base_acc = unpatched model picks the rule chord;')
+    print('tie = unpatched best two candidates within 1e-3 nats')
+    for ro in readouts:
+        print(f'readout {ro}')
+        for m in dict.fromkeys(r['model'] for r in rows):
+            for t in ('key', 'phase', 'phase_after_I'):
+                ss = [s for s in summ if s['model'] == m and s['readout'] == ro
+                      and s['type'] == t and s['part'] == 'all']
+                if not ss:
+                    continue
+                print(f'  {m:<9}{t:<14} base_acc {ss[0]["base_acc"]:.2f}  src_acc {ss[0]["src_acc"]:.2f}  '
+                      f'tie {ss[0]["base_tie"]:.2f}  n {ss[0]["n"]}  IIA: '
+                      + ' '.join(f'{s["iia"]:.2f}' for s in ss))
+    s0 = [s for s in summ if s['part'] == 'all' and s['layer'] == 0]
+    if s0:
+        print(f'downbeats with <3 pitch classes: {s0[0]["thin_downbeat"]:.2f}, '
+              f'with none: {s0[0]["empty_downbeat"]:.2f} (key pairs, all tonics)')
 
 if __name__ == '__main__':
     main()

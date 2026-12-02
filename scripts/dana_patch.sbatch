@@ -5,7 +5,10 @@
 #
 # Production QoS (the debug QoS gave no GPU last time):
 #   WORK=$PWD/v6 CONDA_ENV=$PWD/v6/env sbatch -o $PWD/v6/logs_v6/patch-%j.out scripts/dana_patch.sbatch
-# SMOKE=1 runs 50 spans per split. Output: $OUT/summary.csv, $OUT/pairs.csv.
+# READOUT=downbeat|bar|both (default both: downbeat as in r1, plus the whole
+# next bar). The whole-bar readout costs ~24 global passes per context.
+# SMOKE=1 runs 50 spans per split; its log gives the timing for the full run.
+# Output: $OUT/summary.csv, $OUT/pairs.csv.
 
 #SBATCH --job-name=v6patch
 #SBATCH --output=v6patch-%j.out
@@ -15,7 +18,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --partition=cscc-gpu-p
-#SBATCH --time=04:00:00
+#SBATCH --time=12:00:00
 
 set -euo pipefail
 WORK="${WORK:?set WORK to the v6 work directory, e.g. \$PWD/v6}"
@@ -27,8 +30,8 @@ DATA_PREFIX="${DATA_PREFIX:-$WORK/data/v6_chordal}"
 FT_SEED="${FT_SEED:-1}"
 FT_RUN="${FT_RUN:-$WORK/checkpoints_v6/cp_bass_ft_v6_s$FT_SEED}"
 CTX_BARS="${CTX_BARS:-3}"
-if [[ "${SMOKE:-0}" == 1 ]]; then OUT="${OUT:-$WORK/patch_r1_smoke}"; EXTRA=(--max_spans 50)
-else OUT="${OUT:-$WORK/patch_r1_ctx$CTX_BARS}"; EXTRA=(); fi
+if [[ "${SMOKE:-0}" == 1 ]]; then OUT="${OUT:-$WORK/patch_r2_smoke}"; EXTRA=(--max_spans 50)
+else OUT="${OUT:-$WORK/patch_r2_ctx$CTX_BARS}"; EXTRA=(); fi
 
 [[ -x "$PY" ]] || { echo "no interpreter at $PY" >&2; exit 1; }
 for f in "$BASE_CKPT" "${DATA_PREFIX}_finetune.pt" "${DATA_PREFIX}_unseen.pt"; do
@@ -43,7 +46,7 @@ if ! "$PY" -c "import sys, torch; sys.exit(not torch.cuda.is_available())"; then
 fi
 echo "started $(date -Is)"
 "$PY" -m midi_adapter.cadence_patching --data_prefix "$DATA_PREFIX" --out_dir "$OUT" \
-    --ctx_bars "$CTX_BARS" \
+    --ctx_bars "$CTX_BARS" --readout "${READOUT:-both}" --bar_batch "${BAR_BATCH:-8}" \
     --model base="$BASE_CKPT" --model finetune="$FT_RUN" --model random=random:0 \
     "${EXTRA[@]}"
 echo "finished $(date -Is)"
