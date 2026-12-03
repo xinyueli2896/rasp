@@ -13,8 +13,8 @@ CH = {'I': '#257de0', 'IV': '#2a9d8f', 'V': '#f47230'}
 HL = '#d62f6b'
 plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 10})
 
-fig = plt.figure(figsize=(13, 8.6))
-ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(0, 86); ax.axis('off')
+fig = plt.figure(figsize=(13, 11.6))
+ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(-30, 86); ax.axis('off')
 
 def box(x, y, w, h, fc='white', ec=INK2, lw=1.2, r=0.8, **kw):
     ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle=f'round,pad=0,rounding_size={r}',
@@ -150,8 +150,46 @@ text(114, 11.9, "→ A's answer: candidate preferred", fontsize=8.6, color=CH['V
 text(114, 9.8, '   regardless of context', fontsize=8.6, color=CH['V'])
 text(114, 6.4, 'No one-vector patch can move\nthe pick more than this.', fontsize=8, color=INK2)
 
-text(3, 27.3, 'Pair types:  key (B = A transposed)  ·  phase (B from another piece, same key, '
-     'different next chord)  ·  after I (both end on I)', ha='left', fontsize=8.8, color=INK2)
+ax.plot([2, 128], [-1.5, -1.5], color=GRID, lw=1)
+text(2, -4.5, 'c   Pair types (A in C major).  Candidates re-voice a bar from a third piece whose chord is '
+     'neither answer.', ha='left', fontsize=13, weight='bold')
+
+def mini(x, y, names, funcs, ans, ans_f, w=3.6, h=3.2):
+    for k, (n, f) in enumerate(zip(names, funcs)):
+        box(x + k * (w + 0.4), y, w, h, fc=CH[f], ec=CH[f], r=0.4)
+        text(x + k * (w + 0.4) + w / 2, y + h / 2, n, color='white', fontsize=9.5, weight='bold')
+    xa = x + 3 * (w + 0.4)
+    text(xa + 1.4, y + h / 2, '→', fontsize=11, color=INK2)
+    box(xa + 2.8, y, w, h, fc='white', ec=CH[ans_f], lw=1.8, r=0.4)
+    text(xa + 2.8 + w / 2, y + h / 2, ans, color=CH[ans_f], fontsize=9.5, weight='bold')
+
+cards = [
+    ('Key pair', 'tests: is the key used?',
+     ('C', 'F', 'G'), ('I', 'IV', 'V'), 'C', 'I',
+     ('D', 'G', 'A'), ('I', 'IV', 'V'), 'D', 'I',
+     'B = A transposed (here +2).\nSame cycle position, different key.', 'F bar'),
+    ('Phase pair', 'tests: is cycle position used?',
+     ('C', 'C', 'F'), ('I', 'I', 'IV'), 'G', 'V',
+     ('F', 'G', 'C'), ('IV', 'V', 'I'), 'C', 'I',
+     'B from ANOTHER piece in the same key,\nwith a different next chord.', 'F bar'),
+    ('After-I pair', 'the hard case: same last chord',
+     ('G', 'C', 'C'), ('V', 'I', 'I'), 'F', 'IV',
+     ('F', 'G', 'C'), ('IV', 'V', 'I'), 'C', 'I',
+     'Both end on I; only knowing the cycle\nposition separates "→ IV" from "→ I".', 'G bar'),
+]
+for k, (title, sub, a, af, aa, aaf, b, bf, bb, bbf, note, cand) in enumerate(cards):
+    x0 = 3 + k * 42.5
+    box(x0, -29, 40, 21.5, fc='#fafafa', ec=GRID)
+    text(x0 + 2, -9.9, title, ha='left', fontsize=11, weight='bold')
+    text(x0 + 38, -9.9, sub, ha='right', fontsize=8.5, color=INK2)
+    text(x0 + 2, -14.2, 'A', ha='left', fontsize=9.5, weight='bold')
+    mini(x0 + 5, -15.8, a, af, aa, aaf)
+    text(x0 + 2, -19.2, 'B', ha='left', fontsize=9.5, weight='bold')
+    mini(x0 + 5, -20.8, b, bf, bb, bbf)
+    text(x0 + 30.5, -14.2, 'rule answer', fontsize=7.5, color=INK2, ha='left')
+    text(x0 + 30.5, -19.2, "B's answer", fontsize=7.5, color=INK2, ha='left')
+    text(x0 + 2, -25.0, note, ha='left', fontsize=8.2, color=INK2, va='center')
+    text(x0 + 38, -27.3, 'candidates: ' + cand, ha='right', fontsize=8.2, color=INK)
 
 out = sys.argv[1]
 fig.savefig(out + '.png', dpi=200, facecolor='white')
