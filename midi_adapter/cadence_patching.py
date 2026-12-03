@@ -50,6 +50,11 @@ Metrics per (model, pair type, layer), for trained and held-out tonics:
   iia        patched base predicts the counterfactual chord
   iia_cond   the same, over pairs where base_acc and src_acc both hold
   dlogp      mean change in log p(counterfactual) under the 24-way softmax
+  full_cf    base's candidates scored after the whole SOURCE context: picks the
+             counterfactual chord (the ceiling for a one-position patch)
+  full_stay  ... still picks the base's rule chord, i.e. the unedited real
+             bar wins without the context that licenses it (real-bar bias)
+  base_root_acc  unpatched pick has the rule chord's root (quality ignored)
 
     python -m midi_adapter.cadence_patching \\
         --data_prefix $WORK/data/v6_chordal --out_dir $WORK/patch_r1 \\
@@ -403,6 +408,16 @@ def main():
                 base_tie = is_tie(nb)
                 base_cr = credit(nb, [q['base_rule'] for q in ch])
                 src_cr = credit(ns, [q['src_rule'] for q in ch])
+                # full swap: the base's candidates scored after the SOURCE
+                # context. The ceiling for any patch, and the real-bar control:
+                # the unedited real bar is the base's rule candidate, so if it
+                # still wins here, the model prefers it for being real.
+                nf = score(s_ctx, hs, b_cand)
+                full_cf = credit(nf, [q['cf'] for q in ch])
+                full_stay = credit(nf, [q['base_rule'] for q in ch])
+                # chord-root-only credit for the unpatched base
+                root_ok = [float(chord_root(int(nb[j].argmin())) == chord_root(q['base_rule']))
+                           for j, q in enumerate(ch)]
                 for layer in range(L1):
                     npt = score(b_ctx, None, b_cand, patch=(layer, pos, hs[layer][:, pos]))
                     lp = F.log_softmax(-npt, -1)
@@ -421,6 +436,8 @@ def main():
                             src_pred=CHORD_NAMES[src_pred[j]],
                             patched_pred=CHORD_NAMES[pred[j]],
                             base_ok=base_cr[j], src_ok=src_cr[j], iia=cf_cr[j],
+                            base_root_ok=root_ok[j],
+                            full_cf=full_cf[j], full_stay=full_stay[j],
                             dlogp=float(lp[j, q['cf']] - lp0[j, q['cf']])))
                 if (a // bs) % 20 == 0:
                     print(f'    {a + len(ch)}/{len(pairs)} pairs', flush=True)
@@ -448,6 +465,9 @@ def main():
                          thin_downbeat=np.mean([r['npc_downbeat'] < 3 for r in rs]),
                          empty_downbeat=np.mean([r['npc_downbeat'] == 0 for r in rs]),
                          src_acc=np.mean([r['src_ok'] for r in rs]),
+                         base_root_acc=np.mean([r['base_root_ok'] for r in rs]),
+                         full_cf=np.mean([r['full_cf'] for r in rs]),
+                         full_stay=np.mean([r['full_stay'] for r in rs]),
                          iia=np.mean([r['iia'] for r in rs]),
                          n_cond=len(cond),
                          iia_cond=np.mean([r['iia'] for r in cond]) if cond else np.nan,
@@ -470,12 +490,24 @@ def main():
                 if not ss:
                     continue
                 print(f'  {m:<9}{t:<14} base_acc {ss[0]["base_acc"]:.2f}  src_acc {ss[0]["src_acc"]:.2f}  '
-                      f'tie {ss[0]["base_tie"]:.2f}  n {ss[0]["n"]}  IIA: '
+                      f'root {ss[0]["base_root_acc"]:.2f}  tie {ss[0]["base_tie"]:.2f}  '
+                      f'full swap -> cf {ss[0]["full_cf"]:.2f} / stays {ss[0]["full_stay"]:.2f}  '
+                      f'n {ss[0]["n"]}  IIA: '
                       + ' '.join(f'{s["iia"]:.2f}' for s in ss))
     s0 = [s for s in summ if s['part'] == 'all' and s['layer'] == 0]
     if s0:
         print(f'downbeats with <3 pitch classes: {s0[0]["thin_downbeat"]:.2f}, '
               f'with none: {s0[0]["empty_downbeat"]:.2f} (key pairs, all tonics)')
+    print('\nBehaviour, trained / held-out tonics (unpatched base_acc; full swap -> cf)')
+    for ro in readouts:
+        for m in dict.fromkeys(r['model'] for r in rows):
+            for t in ('key', 'phase', 'phase_after_I'):
+                g = {s['part']: s for s in summ if s['model'] == m and s['readout'] == ro
+                     and s['type'] == t and s['layer'] == 0}
+                if 'trained' in g and 'held-out' in g:
+                    tr, ho = g['trained'], g['held-out']
+                    print(f'  {ro:<9}{m:<9}{t:<14} acc {tr["base_acc"]:.2f} / {ho["base_acc"]:.2f}   '
+                          f'full->cf {tr["full_cf"]:.2f} / {ho["full_cf"]:.2f}')
 
 if __name__ == '__main__':
     main()
