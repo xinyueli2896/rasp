@@ -179,6 +179,122 @@ def make_pairs(prefix, rule, ctx_bars, per_span, max_spans, seed):
     return pairs
 
 
+def make_pairs_foreign(prefix, rule, ctx_bars, per_span, max_spans, seed):
+    """Copy-free pairs (--foreign). Same three types, but
+
+      * phase / phase_after_I: the source context comes from a DIFFERENT
+        piece in the same tonic, so the base's next bar is never in it;
+      * candidates: the 24 versions re-voice a bar from yet another piece of
+        that tonic, whose chord is neither the base's rule chord nor the
+        counterfactual. Every candidate the metrics care about is then an
+        edit of a bar that does not continue either context, so only the
+        context's harmony can make one win.
+
+    base_cand_chord / src_cand_chord record the foreign bar's own chord."""
+    held = {CHORD_NAMES.index(n) for n in HOLD_OUT}
+    rng = np.random.default_rng(seed)
+    L = ctx_bars * BAR
+    pairs = []
+    for split in ('finetune', 'unseen'):
+        path = f'{prefix}_{split}.pt'
+        if not os.path.exists(path):
+            continue
+        data = torch.load(path, weights_only=True)
+        length = torch.load(f'{prefix}_{split}.length.pt', weights_only=True)
+        chords = torch.load(f'{prefix}_{split}.chords.pt', weights_only=True)
+        start = (torch.cumsum(length, 0) - length).tolist()
+        idx = [i for i in range(len(length)) if split == 'unseen' or i % 10 < 2]
+        if max_spans and len(idx) > max_spans:
+            idx = sorted(rng.choice(idx, max_spans, replace=False).tolist())
+        nb = {i: int(length[i]) // BAR for i in idx}
+        by_tonic = collections.defaultdict(list)
+        for i in idx:
+            if nb[i] >= ctx_bars + 1:
+                by_tonic[int(chords[i])].append(i)
+        cad = lambda t, ph: int(rule.cadence[t, ph % CYCLE])
+
+        def bar(i, k):
+            return data[start[i] + k * BAR:start[i] + (k + 1) * BAR]
+
+        def window(i, s):
+            return data[start[i] + s * BAR:start[i] + s * BAR + L]
+
+        def foreign(tonic, exclude, avoid):
+            pool = [j for j in by_tonic[tonic] if j not in exclude]
+            for _ in range(20):
+                if not pool:
+                    return None
+                j = int(rng.choice(pool))
+                ks = [k for k in range(nb[j]) if cad(tonic, k) not in avoid]
+                if ks:
+                    k = int(rng.choice(ks))
+                    return bar(j, k), cad(tonic, k), j
+            return None
+
+        n0 = len(pairs)
+        for i in idx:
+            tonic = int(chords[i])
+            max_s = nb[i] - ctx_bars - 1
+            others = [j for j in by_tonic[tonic] if j != i]
+            if max_s < 0 or not others:
+                continue
+            common = dict(tonic=tonic, heldout=int(tonic in held), split=split, span=i)
+            for s in rng.permutation(np.arange(max_s + 1))[:per_span]:
+                s = int(s)
+                b_ctx, b_ph = window(i, s), (s + ctx_bars) % CYCLE
+                b_rule = cad(tonic, b_ph)
+                # key: source = base transposed; candidates from a foreign bar
+                d = int(rng.choice([-5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6]))
+                st = chord_index((chord_root(tonic) + d) % 12, chord_is_minor(tonic))
+                f = foreign(tonic, {i}, {b_rule})
+                if f is not None:
+                    fb, fx, _ = f
+                    fx_t = chord_index((chord_root(fx) + d) % 12, chord_is_minor(fx))
+                    pairs.append(dict(type='key', base=b_ctx, src=transpose_window(b_ctx, d),
+                                      base_cand=fb, src_cand=transpose_window(fb, d),
+                                      base_cand_chord=fx, src_cand_chord=fx_t,
+                                      base_rule=b_rule, src_rule=cad(st, b_ph),
+                                      cf=cad(st, b_ph), shift=d, **common))
+                # phase: source from another piece, other next chord
+                j = int(rng.choice(others))
+                ts = [t for t in range(nb[j] - ctx_bars)
+                      if cad(tonic, t + ctx_bars) != b_rule]
+                if ts:
+                    t = int(rng.choice(ts))
+                    cf = cad(tonic, t + ctx_bars)
+                    f = foreign(tonic, {i, j}, {b_rule, cf})
+                    if f is not None:
+                        fb, fx, _ = f
+                        pairs.append(dict(type='phase', base=b_ctx, src=window(j, t),
+                                          base_cand=fb, src_cand=fb,
+                                          base_cand_chord=fx, src_cand_chord=fx,
+                                          base_rule=b_rule, src_rule=cf, cf=cf,
+                                          shift=-1, **common))
+            # phase_after_I: base ends on the cycle's last I (next I) or its
+            # first I (next IV); source from another piece, the other case.
+            for _ in range(per_span):
+                j = int(rng.choice(others))
+                for e_b, e_s in ((0, 1), (1, 0)):
+                    sb = [x for x in range(max_s + 1) if (x + ctx_bars) % CYCLE == e_b]
+                    ss = [x for x in range(nb[j] - ctx_bars) if (x + ctx_bars) % CYCLE == e_s]
+                    if not sb or not ss:
+                        continue
+                    xb, xs = int(rng.choice(sb)), int(rng.choice(ss))
+                    br, cf = cad(tonic, xb + ctx_bars), cad(tonic, xs + ctx_bars)
+                    f = foreign(tonic, {i, j}, {br, cf})
+                    if f is None:
+                        continue
+                    fb, fx, _ = f
+                    pairs.append(dict(type='phase_after_I', base=window(i, xb), src=window(j, xs),
+                                      base_cand=fb, src_cand=fb,
+                                      base_cand_chord=fx, src_cand_chord=fx,
+                                      base_rule=br, src_rule=cf, cf=cf, shift=-1, **common))
+        c = collections.Counter(p['type'] for p in pairs[n0:])
+        print(f'  {split} (foreign): {len(idx)} spans -> '
+              + ', '.join(f'{k} {v}' for k, v in sorted(c.items())))
+    return pairs
+
+
 # ---------------------------------------------------------------------------
 # Model pieces
 # ---------------------------------------------------------------------------
@@ -357,6 +473,9 @@ def main():
                         'next bar (16 steps, teacher-forced), or both')
     p.add_argument('--bar_batch', type=int, default=8,
                    help='pairs per batch for the whole-bar readout (x24 sequences)')
+    p.add_argument('--foreign', action='store_true',
+                   help='copy-free pairs: phase sources from another piece, candidates '
+                        're-voice a bar from a third piece (see make_pairs_foreign)')
     p.add_argument('--allow_cpu', action='store_true')
     args = p.parse_args()
 
@@ -366,7 +485,8 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     rule = ChordTracrRuleModel(rule_mode='period4', minor_pattern=args.minor_pattern)
     print(f'pairs from {args.data_prefix}, {args.ctx_bars} context bars')
-    pairs = make_pairs(args.data_prefix, rule, args.ctx_bars, args.per_span,
+    pairs = (make_pairs_foreign if args.foreign else make_pairs)(
+        args.data_prefix, rule, args.ctx_bars, args.per_span,
                        args.max_spans, args.seed)
     pos = args.ctx_bars * BAR                         # predicts the downbeat
 
@@ -396,9 +516,9 @@ def main():
                 b_ctx = proc(net, torch.stack([q['base'] for q in ch]).to(device))
                 s_ctx = proc(net, torch.stack([q['src'] for q in ch]).to(device))
                 b_cand = cands(net, [q['base_cand'] for q in ch],
-                               [q['base_rule'] for q in ch], device)
+                               [q.get('base_cand_chord', q['base_rule']) for q in ch], device)
                 s_cand = cands(net, [q['src_cand'] for q in ch],
-                               [q['src_rule'] for q in ch], device)
+                               [q.get('src_cand_chord', q['src_rule']) for q in ch], device)
                 hb = global_pass(net, b_ctx)
                 hs = global_pass(net, s_ctx)
                 nb = score(b_ctx, hb, b_cand)                      # (B, 24)

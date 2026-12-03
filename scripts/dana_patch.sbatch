@@ -7,6 +7,7 @@
 #   WORK=$PWD/v6 CONDA_ENV=$PWD/v6/env sbatch -o $PWD/v6/logs_v6/patch-%j.out scripts/dana_patch.sbatch
 # READOUT=downbeat|bar|both (default both: downbeat as in r1, plus the whole
 # next bar). The whole-bar readout costs ~24 global passes per context.
+# FOREIGN=1: copy-free pairs (phase sources and candidate bars from other pieces).
 # SMOKE=1 runs 50 spans per split; its log gives the timing for the full run.
 # Output: $OUT/summary.csv, $OUT/pairs.csv.
 
@@ -48,5 +49,5 @@ echo "started $(date -Is)"
 "$PY" -m midi_adapter.cadence_patching --data_prefix "$DATA_PREFIX" --out_dir "$OUT" \
     --ctx_bars "$CTX_BARS" --readout "${READOUT:-both}" --bar_batch "${BAR_BATCH:-8}" \
     --model base="$BASE_CKPT" --model finetune="$FT_RUN" --model random=random:0 \
-    "${EXTRA[@]}"
+    "${EXTRA[@]}" $([[ "${FOREIGN:-0}" == 1 ]] && echo --foreign)
 echo "finished $(date -Is)"
