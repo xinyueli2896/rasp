@@ -65,6 +65,9 @@ from midi_adapter.v4_eval import generate, write_midi
 from midi_adapter.cp_results_table import best_ckpt
 from midi_adapter.generate_synthetic_bass import DURATION_TEMPLATES
 from midi_adapter.evaluate_cp_yinyang import _report_load
+from midi_adapter.generate_v6_patterns import (
+    PATTERNS, bass_signatures, pattern_class,
+)
 from models.chord_tracr_rule_model import (
     ChordTracrRuleModel, CHORD_NAMES, N_CHORDS, N_POS, N_ROOTS, chord_index,
     chord_root, chord_is_minor,
@@ -152,6 +155,32 @@ def load_chord_pool(paths: list[str], window: int, split_ratio: int = 10,
             s = int(start[i])
             pool[int(chords[i])].append((os.path.basename(p), i, data[s:s + window]))
     return pool
+
+
+def load_pattern_pool(path: str, window: int, split: str, per_pattern: int):
+    """{tonic chord: [(file, song index, raw window, pattern), ...]} for data
+    written by generate_v6_patterns: up to `per_pattern` prompts for every
+    (tonic chord, bass pattern) cell, from `split` as FramedDataset defines
+    it, in file order."""
+    data = torch.load(path, weights_only=True)
+    length = torch.load(path[:-3] + '.length.pt', weights_only=True)
+    chords = torch.load(path[:-3] + '.chords.pt', weights_only=True)
+    pats = torch.load(path[:-3] + '.patterns.pt', weights_only=True)
+    start = torch.cumsum(length, 0) - length
+    pool: dict[int, list] = collections.defaultdict(list)
+    taken = collections.Counter()
+    for i in range(len(length)):
+        r = i % 10
+        keep = (split == 'all' or (split == 'val' and r == 1)
+                or (split == 'test' and r == 0) or (split == 'train' and r > 1))
+        cell = (int(chords[i]), int(pats[i]))
+        if not keep or int(length[i]) < window or taken[cell] >= per_pattern:
+            continue
+        taken[cell] += 1
+        s = int(start[i])
+        pool[cell[0]].append((os.path.basename(path), i, data[s:s + window],
+                              cell[1]))
+    return dict(pool)
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +307,7 @@ def eval_entry(label, model, is_adapter, base, pool, rule, args, device,
     for tonic, items in sorted(pool.items()):
         if not items:
             continue
-        win = torch.stack([w for _, _, w in items]).to(device)
+        win = torch.stack([it[2] for it in items]).to(device)
         proc = base.preprocess(win.long(), torch.zeros(len(items), dtype=torch.long,
                                                        device=device))
         prompt = proc[:, :args.n_prompt_beats]
@@ -306,6 +335,24 @@ def eval_entry(label, model, is_adapter, base, pool, rule, args, device,
         # so every note weighs the same.
         out[tonic]['ct_hits'] = sc['_ct_hits'].sum(0).tolist()
         out[tonic]['ct_notes'] = sc['_ct_notes'].sum(0).tolist()
+        if len(items[0]) > 3:
+            # Pattern prompts: per-pattern sums, and whether each generated
+            # bar's bass still plays the prompt's own pattern.
+            _, pat_prompt = bass_signatures(prompt, spc)
+            rhy_gen, pat_gen = bass_signatures(gen, spc)
+            bp = out[tonic].setdefault('by_pat', {})
+            for j, it in enumerate(items):
+                ref = pat_prompt[j][0]
+                ref_r = tuple(t for t, _ in ref)
+                d = bp.setdefault(int(it[3]), collections.Counter())
+                d['n'] += 1
+                d['chord'] += float(sc['rule/chord_acc'][j])
+                d['whole'] += float(sc['_rule/whole'][j])
+                d['ct_hits'] += int(sc['_ct_hits'][j].sum())
+                d['ct_notes'] += int(sc['_ct_notes'][j].sum())
+                d['bars'] += len(pat_gen[j])
+                d['rhythm_kept'] += sum(r == ref_r for r in rhy_gen[j])
+                d['pattern_kept'] += sum(q == ref for q in pat_gen[j])
         pb = sc['_per_bar'].mean(0)
         for i, v in enumerate(pb.tolist()):
             per_bar_acc[label][i].append(v)
@@ -317,9 +364,11 @@ def eval_entry(label, model, is_adapter, base, pool, rule, args, device,
             os.makedirs(d, exist_ok=True)
             both = torch.cat([prompt, gen], dim=1)
             with open(os.path.join(d, 'index.tsv'), 'a') as f:
-                for j, (fname, song, _) in enumerate(items):
+                for j, it in enumerate(items):
+                    fname, song = it[0], it[1]
                     v = VERDICTS[int(sc['_verdict'][j])]
-                    name = f'chord_{CHORD_NAMES[tonic]}_p{j}_{v}.mid'
+                    pat = f'_{PATTERNS[int(it[3])]}' if len(it) > 3 else ''
+                    name = f'chord_{CHORD_NAMES[tonic]}{pat}_p{j}_{v}.mid'
                     write_midi(both[j], base.tokenizer, os.path.join(d, name))
                     bars = ' '.join(CHORD_NAMES[int(c)] for c in sc['_got'][j])
                     f.write(f'{name}\t{CHORD_NAMES[tonic]}\t{v}\t'
@@ -424,6 +473,125 @@ def row(per_chord: dict, chords: list[int], metric: str) -> float:
     return sum(v * w for v, w in vals) / n if n else float('nan')
 
 
+def pattern_report(entries, base, pool_ft, pool_us, rule, args, device):
+    """Evaluate and report a generate_v6_patterns split: the same cadence and
+    the same 24 tonic chords, prompted in bass patterns the model trained on
+    and in patterns it never saw.
+
+    Headline: chord_acc and chord-tone % on seen vs held-out patterns, the
+    held-out side also split by how a pattern is new (recombined: rhythm and
+    contour each seen, never together; new_rhythm: a rhythm never trained).
+    Diagnostic: how many generated bars still play the PROMPT's bass pattern
+    -- its rhythm alone, and rhythm plus contour -- which separates "kept the
+    cadence but fell back to a trained pattern" from the reverse.
+    """
+    seen_ids = sorted({it[3] for v in pool_ft.values() for it in v})
+    seen_names = [PATTERNS[i] for i in seen_ids]
+    held_ids = sorted({it[3] for v in pool_us.values() for it in v})
+    cls = {i: pattern_class(PATTERNS[i], seen_names) for i in seen_ids + held_ids}
+    groups = [('seen', seen_ids), ('unseen', held_ids)]
+    for c in ('recombined', 'new_rhythm', 'new_contour', 'new_both'):
+        ids = [i for i in held_ids if cls[i] == c]
+        if ids:
+            groups.append((c, ids))
+
+    res = {}                      # label -> {pattern id: Counter}
+    per_bar = {}                  # (label, side) -> [acc per generated bar]
+    with torch.no_grad():
+        for label, model, is_ad in entries:
+            print(f'  {label} ...', end='  ', flush=True)
+            res[label] = collections.defaultdict(collections.Counter)
+            for side, pool in (('seen_patterns', pool_ft), ('unseen_patterns', pool_us)):
+                if not pool:
+                    continue
+                pba = collections.defaultdict(lambda: collections.defaultdict(list))
+                md = (os.path.join(args.save_midi_dir, side)
+                      if args.save_midi_dir else None)
+                pc = eval_entry(label, model, is_ad, base, pool, rule, args,
+                                device, pba, md, None)
+                for tonic, d in pc.items():
+                    for pid, cnt in d.get('by_pat', {}).items():
+                        res[label][pid].update(cnt)
+                bars = sorted(pba[label])
+                per_bar[(label, side)] = [sum(pba[label][b]) / len(pba[label][b])
+                                          for b in bars]
+            print('done')
+
+    def agg(label, ids, key, denom):
+        n = sum(res[label][i][denom] for i in ids)
+        return sum(res[label][i][key] for i in ids) / n if n else float('nan')
+
+    names = [g for g, _ in groups]
+    w = max(26, max(len(l) for l in res) + 2)
+
+    def table(title, key, denom, scale=1.0, fmt='.3f'):
+        print('\n' + title)
+        print(f'{"model":<{w}}' + ''.join(f'{g:>12}' for g in names))
+        for label in res:
+            print(f'{label:<{w}}' + ''.join(
+                f'{scale * agg(label, ids, key, denom):>12{fmt}}' for _, ids in groups))
+
+    print('\n' + '=' * 78)
+    print('BASS-PATTERN generalization  (seen: ' + ' '.join(seen_names) + ')')
+    for c in ('recombined', 'new_rhythm', 'new_contour', 'new_both'):
+        ids = [PATTERNS[i] for i in held_ids if cls[i] == c]
+        if ids:
+            print(f'  {c:<11}: ' + ' '.join(ids))
+    table('chord_acc, rule cadence (mean over prompts)', 'chord', 'n')
+    table('chord tones: % of generated notes that are root/3rd/5th of the '
+          'cadence chord (notes pooled)', 'ct_hits', 'ct_notes', 100.0, '.1f')
+    table('whole sequence follows the rule cadence (fraction of prompts)',
+          'whole', 'n')
+    table('diagnostic: generated bars whose bass keeps the PROMPT\'s rhythm',
+          'rhythm_kept', 'bars')
+    table('diagnostic: generated bars whose bass keeps the prompt\'s whole '
+          'pattern (rhythm + contour)', 'pattern_kept', 'bars')
+
+    ids_all = seen_ids + held_ids
+    print('\nchord_acc per pattern  (* held out)')
+    hdr = ''.join(f'{PATTERNS[i] + ("*" if i in held_ids else ""):>16}' for i in ids_all)
+    print(f'{"model":<{w}}{hdr}')
+    for label in res:
+        print(f'{label:<{w}}' + ''.join(
+            f'{agg(label, [i], "chord", "n"):>16.3f}' for i in ids_all))
+    print('\npattern kept per pattern  (* held out)')
+    print(f'{"model":<{w}}{hdr}')
+    for label in res:
+        print(f'{label:<{w}}' + ''.join(
+            f'{agg(label, [i], "pattern_kept", "bars"):>16.3f}' for i in ids_all))
+
+    for side in ('seen_patterns', 'unseen_patterns'):
+        rows = [(l, per_bar[(l, side)]) for l in res if (l, side) in per_bar]
+        if not rows:
+            continue
+        nb = len(rows[0][1])
+        p0 = args.n_prompt_beats // args.beats_per_chord
+        print(f'\nchord_acc by generated bar [{side}]  (cycle bar in brackets)')
+        print(f'{"model":<{w}}' + ''.join(
+            f'{f"b{b + 1}[{(b + p0) % N_POS}]":>9}' for b in range(nb)))
+        for l, v in rows:
+            print(f'{l:<{w}}' + ''.join(f'{x:>9.3f}' for x in v))
+
+    if args.json_out:
+        os.makedirs(os.path.dirname(args.json_out) or '.', exist_ok=True)
+        with open(args.json_out, 'w') as f:
+            json.dump({
+                'protocol': vars(args), 'mode': 'bass_pattern',
+                'seen': seen_names, 'unseen': [PATTERNS[i] for i in held_ids],
+                'classes': {PATTERNS[i]: cls[i] for i in ids_all},
+                'groups': {g: {l: {k: agg(l, ids, k, d) for k, d in
+                                   (('chord', 'n'), ('whole', 'n'),
+                                    ('ct_hits', 'ct_notes'),
+                                    ('rhythm_kept', 'bars'),
+                                    ('pattern_kept', 'bars'))}
+                               for l in res} for g, ids in groups},
+                'per_pattern': {l: {PATTERNS[i]: dict(res[l][i]) for i in ids_all}
+                                for l in res},
+                'per_bar': {f'{l}|{s}': v for (l, s), v in per_bar.items()},
+            }, f, indent=2)
+        print(f'\nwrote {args.json_out}')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[1])
     p.add_argument('--data_prefix', required=True,
@@ -460,6 +628,9 @@ def main():
                         'cadence it was fed or the one the music follows. '
                         "parallel keeps the root and flips the mode, so only "
                         'the thirds can tell them apart')
+    p.add_argument('--pattern_trials', type=int, default=2,
+                   help='bass-pattern data only: prompts per (tonic chord, '
+                        'pattern) cell, on each side of the split')
     p.add_argument('--save_midi_dir', default=None)
     p.add_argument('--json_out', default=None)
     args = p.parse_args()
@@ -470,22 +641,41 @@ def main():
 
     ft = f'{args.data_prefix}_finetune.pt'
     us = f'{args.data_prefix}_unseen.pt'
-    pool_ft = load_chord_pool([ft], total, split=args.split) if os.path.exists(ft) else {}
-    pool_us = load_chord_pool([us], total, split='all') if os.path.exists(us) else {}
-    # The held-out chords are never trained on, so every one of their spans is
-    # fair game as a prompt; the finetune chords use the val split only.
-    pool = {**pool_ft, **pool_us}
-    pool = {c: v[:args.n_trials] for c, v in pool.items() if v}
-    seen = sorted(pool_ft)
-    unseen = sorted(pool_us)
-    if not pool:
-        sys.exit(f'no prompts: {ft} / {us} missing, or no span reaches '
-                 f'{total} subbeats')
-    print(f'prompts: {sum(len(v) for v in pool.values())} over '
-          f'{len(pool)} tonic chords  (finetune {len(seen)}, unseen {len(unseen)})')
-    print(f'protocol: {args.n_prompt_beats}-subbeat prompt + {args.n_gen_beats} '
-          f'generated, bar = {args.beats_per_chord}, T = {args.temperature}')
-    print(f'unseen chords: {" ".join(CHORD_NAMES[c] for c in unseen) or "none"}')
+    pattern_mode = os.path.exists(ft[:-3] + '.patterns.pt')
+    if pattern_mode:
+        # generate_v6_patterns data: the SAME 24 tonic chords on both sides,
+        # split on the bass pattern instead. Seen-pattern prompts from the
+        # finetune file's val split; held-out patterns were never trained on,
+        # so any of their songs is a fair prompt.
+        pool_ft = load_pattern_pool(ft, total, args.split, args.pattern_trials)
+        pool_us = (load_pattern_pool(us, total, 'all', args.pattern_trials)
+                   if os.path.exists(us) else {})
+        if not pool_ft:
+            sys.exit(f'no prompts in {ft}')
+        n_ft = sum(len(v) for v in pool_ft.values())
+        n_us = sum(len(v) for v in pool_us.values())
+        print(f'BASS-PATTERN split: {n_ft} seen-pattern prompts, {n_us} '
+              f'held-out-pattern prompts, {args.pattern_trials} per '
+              f'(tonic chord, pattern), all 24 tonic chords on both sides')
+        print(f'protocol: {args.n_prompt_beats}-subbeat prompt + {args.n_gen_beats} '
+              f'generated, bar = {args.beats_per_chord}, T = {args.temperature}')
+    else:
+        pool_ft = load_chord_pool([ft], total, split=args.split) if os.path.exists(ft) else {}
+        pool_us = load_chord_pool([us], total, split='all') if os.path.exists(us) else {}
+        # The held-out chords are never trained on, so every one of their spans is
+        # fair game as a prompt; the finetune chords use the val split only.
+        pool = {**pool_ft, **pool_us}
+        pool = {c: v[:args.n_trials] for c, v in pool.items() if v}
+        seen = sorted(pool_ft)
+        unseen = sorted(pool_us)
+        if not pool:
+            sys.exit(f'no prompts: {ft} / {us} missing, or no span reaches '
+                     f'{total} subbeats')
+        print(f'prompts: {sum(len(v) for v in pool.values())} over '
+              f'{len(pool)} tonic chords  (finetune {len(seen)}, unseen {len(unseen)})')
+        print(f'protocol: {args.n_prompt_beats}-subbeat prompt + {args.n_gen_beats} '
+              f'generated, bar = {args.beats_per_chord}, T = {args.temperature}')
+        print(f'unseen chords: {" ".join(CHORD_NAMES[c] for c in unseen) or "none"}')
 
     base = RoFormerSymbolicTransformer(size=args.model_size)
     if args.base_ckpt and os.path.exists(args.base_ckpt):
@@ -518,6 +708,9 @@ def main():
                 ad = load_v6_adapter(ck, args)
                 entries.append((run, ad.to(device).eval(), True))
             print(f'  {run}: {os.path.basename(ck)}')
+
+    if pattern_mode:
+        return pattern_report(entries, base, pool_ft, pool_us, rule, args, device)
 
     per_chord_all, per_bar_acc = {}, collections.defaultdict(
         lambda: collections.defaultdict(list))
