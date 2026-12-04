@@ -77,11 +77,10 @@ for k, m in enumerate(('base', 'finetune', 'random')):
                     color=INK, rotation=90)
 ax.set_xticks([0, 1]); ax.set_xticklabels(['Any bar', 'After tonic chord'])
 ax.set_ylim(0, 0.45); ax.set_ylabel('Picks the rule chord (of 24)')
-ax.axhline(1 / 24, color=INK2, lw=1, ls=':', zorder=1)
 ax.set_title('Rule-chord picks', loc='left', fontsize=10.5, color=INK)
 from matplotlib.lines import Line2D
 h = [Patch(fc='#777777'), Patch(fc='#777777', alpha=0.45, hatch='///', ec='white'),
-     Line2D([], [], color=INK2, lw=1, ls=':')]
+     Line2D([], [], color='none')]
 ax.legend(h[:2], ['trained keys', 'held-out keys'], frameon=False, fontsize=8, loc='upper center', bbox_to_anchor=(0.5, -0.09), ncol=2)
 clean(ax)
 
@@ -96,7 +95,6 @@ for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
         ax.plot(L, ho, color=MC[m], lw=1.6, alpha=0.5, marker='o', ms=3.5, mfc='white',
                 markeredgecolor=MC[m], markeredgewidth=0.9)
         ax.axhline(NOSWAP[m][t], color=MC[m], lw=1.1, ls='--', alpha=0.8)
-    ax.axhline(1 / 24, color=INK2, lw=1, ls=':')
     ax.set_title(title, loc='left', fontsize=10.5, color=INK)
     ax.set_xlabel('Layer swapped (last step)')
     ax.set_xticks(range(0, 13, 2)); ax.set_xlim(-0.3, 12.3); ax.set_ylim(0, 0.45)
@@ -108,9 +106,9 @@ from matplotlib.lines import Line2D
 LEG = ([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')]
        + [Line2D([], [], color=INK2, lw=2, marker='o', ms=4),
           Line2D([], [], color=INK2, lw=1.6, alpha=0.5, marker='o', ms=4, mfc='white', markeredgecolor=INK2),
-          Line2D([], [], color=INK2, lw=1.1, ls='--'), Line2D([], [], color=INK2, lw=1, ls=':')],
+          Line2D([], [], color=INK2, lw=1.1, ls='--'), Line2D([], [], color='none')],
        [MLAB[m] for m in ('base', 'finetune', 'random')]
-       + ['b: trained keys', 'b: held-out keys', 'b: no swap (all pairs)', 'chance (1/24)'])
+       + ['b: trained keys', 'b: held-out keys', 'b: no swap (all pairs)', 'chance = 1/24 ≈ 0.04'])
 fig.tight_layout()
 # group header over the three intervention panels
 fig.canvas.draw()
