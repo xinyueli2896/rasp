@@ -1,7 +1,7 @@
 """X11 copy-free patching figure (run r4, --foreign, whole-bar readout).
 
-Share of the full-swap effect carried by one hidden vector at the pre-downbeat
-step, per layer: (IIA_L - no_swap) / (full_swap - no_swap). Numbers from the r4 log.
+a: behaviour (rule-chord pick accuracy). b-d: raw IIA per layer when one hidden
+vector at the pre-downbeat step is swapped from B. Numbers from the r4 log.
 
     python midi_adapter/plot_x11_patching.py OUT_PREFIX
 """
@@ -69,29 +69,25 @@ h = [Patch(fc='#777777'), Patch(fc='#777777', alpha=0.45, hatch='///', ec='white
 ax.legend(h, ['trained keys', 'held-out keys', 'chance (1/24)'], frameon=False, fontsize=8, loc='upper right')
 clean(ax)
 
-# b-d) patching share, one panel per pair type, one line per model
+# b-d) raw IIA, one panel per pair type, one line per model
 L = list(range(13))
 for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
                         ('b   Key pairs', 'c   Phase pairs', 'd   After-tonic-chord pairs')):
-    for m in ('base', 'finetune'):
-        y, f, b0 = IIA[m][t], FULL[m][t], NOSWAP[m][t]
-        ax.plot(L, [(v - b0) / (f - b0) for v in y], color=MC[m], lw=2.2, marker='o', ms=3.5,
+    for m in ('base', 'finetune', 'random'):
+        ax.plot(L, IIA[m][t], color=MC[m], lw=2.2 if m != 'random' else 1.6, marker='o', ms=3.5,
                 markeredgecolor='white', markeredgewidth=0.7, label=MLAB[m])
-    ax.axhline(1, color=INK2, lw=1, ls=':'); ax.axhline(0, color=INK2, lw=0.8, ls=':')
-    ax.text(0.1, 1.03, 'full swap = 1', fontsize=7.5, color=INK2, ha='left', va='bottom')
-    ax.text(12.2, -0.04, 'no swap = 0', fontsize=7.5, color=INK2, ha='right', va='top')
+    ax.axhline(1 / 24, color=INK2, lw=1, ls=':')
+    ax.text(12.2, 1 / 24 + 0.006, 'chance', fontsize=7.5, color=INK2, ha='right', va='bottom')
     ax.set_title(title, loc='left', fontsize=11, color=INK, weight='bold')
     ax.set_xlabel('Layer swapped (last step)')
-    ax.set_xticks(range(0, 13, 2)); ax.set_xlim(-0.3, 12.3); ax.set_ylim(-0.15, 1.35)
+    ax.set_xticks(range(0, 13, 2)); ax.set_xlim(-0.3, 12.3); ax.set_ylim(0, 0.6)
     clean(ax)
-axes[1].set_ylabel('Share of full-swap effect')
+axes[1].set_ylabel("IIA: swapped run picks B's answer")
 
 # one shared model legend for the whole figure
 fig.legend([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')],
            [MLAB[m] for m in ('base', 'finetune', 'random')], loc='upper center', ncol=3,
            frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, 1.07))
-fig.text(0.99, -0.02, 'Random init not shown in b–d: its full swap equals chance, so the share is undefined.',
-         ha='right', fontsize=7.5, color=INK2)
 fig.tight_layout()
 out = sys.argv[1]
 fig.savefig(out + '.png', dpi=200, facecolor='white', bbox_inches='tight')
