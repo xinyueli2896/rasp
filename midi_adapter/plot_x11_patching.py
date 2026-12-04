@@ -88,7 +88,7 @@ clean(ax)
 L = list(range(13))
 for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
                         ('Key pairs', 'Phase pairs', 'After-tonic-chord pairs')):
-    for m in ('base', 'finetune', 'random'):
+    for m in ('base', 'finetune'):  # random init hidden in b (flat at chance)
         tr, ho = IIA_SPLIT[m][t]
         ax.plot(L, tr, color=MC[m], lw=2.2 if m != 'random' else 1.6, marker='o', ms=3.5,
                 markeredgecolor='white', markeredgewidth=0.7, label=MLAB[m])
