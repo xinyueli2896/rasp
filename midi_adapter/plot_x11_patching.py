@@ -95,7 +95,8 @@ for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
                 markeredgecolor='white', markeredgewidth=0.7, label=MLAB[m])
         ax.plot(L, ho, color=MC[m], lw=1.6, alpha=0.5, marker='o', ms=3.5, mfc='white',
                 markeredgecolor=MC[m], markeredgewidth=0.9)
-        ax.axhline(NOSWAP[m][t], color=MC[m], lw=1.1, ls='--', alpha=0.8)
+        # offset dash phases so equal no-swap lines (key pairs: both .037) alternate colours
+        ax.axhline(NOSWAP[m][t], color=MC[m], lw=1.3, ls=(0 if m == 'base' else 4, (4, 4)), alpha=0.9)
     ax.set_title(title, loc='left', fontsize=10.5, color=INK)
     ax.set_xlabel('Layer swapped (last step)')
     ax.set_xticks(range(0, 13, 2)); ax.set_xlim(-0.3, 12.3); ax.set_ylim(0, 0.45)
@@ -104,12 +105,15 @@ axes[1].set_ylabel("IIA: swapped run picks B's answer")
 
 # one shared model legend for the whole figure
 from matplotlib.lines import Line2D
-LEG = ([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')]
-       + [Line2D([], [], color='black', lw=2, marker='o', ms=4),
-          Line2D([], [], color='black', lw=1.6, alpha=0.5, marker='o', ms=4, mfc='white', markeredgecolor='black'),
-          Line2D([], [], color='black', lw=1.1, ls='--'), Line2D([], [], color='none')],
-       [MLAB[m] for m in ('base', 'finetune', 'random')]
-       + [f'{LB}: swapped, trained keys', f'{LB}: swapped, held-out keys', f'{LB}: no swap, all keys', 'chance = 1/24 ≈ 0.04'])
+LEG = ([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')] + [Line2D([], [], color='none')],
+       [MLAB[m] for m in ('base', 'finetune', 'random')] + ['chance = 1/24 ≈ 0.04'])
+# line styles of the intervention panels, explained once inside the first one
+axes[1].legend([Line2D([], [], color='black', lw=2, marker='o', ms=4),
+                Line2D([], [], color='black', lw=1.6, alpha=0.5, marker='o', ms=4, mfc='white',
+                       markeredgecolor='black'),
+                Line2D([], [], color='black', lw=1.3, ls=(0, (4, 4)))],
+               ['swapped, trained keys', 'swapped, held-out keys', 'no swap'],
+               loc='upper left', frameon=False, fontsize=8)
 fig.tight_layout()
 # group header over the three intervention panels
 fig.canvas.draw()
@@ -122,7 +126,7 @@ a0 = axes[0].get_position()
 fig.text(a0.x0, ytop + 0.012, f'{LA}   Behavioural test results', fontsize=11, weight='bold', color=INK,
          ha='left', va='bottom')
 fig.add_artist(plt.Line2D([a0.x0, a0.x1], [ytop, ytop], color=INK2, lw=1, transform=fig.transFigure))
-fig.legend(*LEG, loc='upper center', ncol=7, frameon=False, fontsize=9.5,
+fig.legend(*LEG, loc='upper center', ncol=4, frameon=False, fontsize=9.5,
            bbox_to_anchor=(0.5, -0.02), bbox_transform=fig.transFigure)
 out = sys.argv[1]
 fig.savefig(out + '.png', dpi=200, facecolor='white', bbox_inches='tight')
