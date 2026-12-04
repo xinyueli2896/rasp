@@ -108,7 +108,7 @@ LEG = ([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')]
           Line2D([], [], color=INK2, lw=1.6, alpha=0.5, marker='o', ms=4, mfc='white', markeredgecolor=INK2),
           Line2D([], [], color=INK2, lw=1.1, ls='--'), Line2D([], [], color='none')],
        [MLAB[m] for m in ('base', 'finetune', 'random')]
-       + ['b: trained keys', 'b: held-out keys', 'b: no swap (all pairs)', 'chance = 1/24 ≈ 0.04'])
+       + ['b: swapped, trained keys', 'b: swapped, held-out keys', 'b: no swap, all keys', 'chance = 1/24 ≈ 0.04'])
 fig.tight_layout()
 # group header over the three intervention panels
 fig.canvas.draw()
