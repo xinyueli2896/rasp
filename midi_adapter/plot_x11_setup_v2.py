@@ -12,8 +12,8 @@ INK, INK2, GRID = '#1f1f1f', '#6b6b6b', '#d9d9d9'
 CH = {'I': '#257de0', 'IV': '#2a9d8f', 'V': '#f47230'}
 HL = '#d62f6b'
 plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 10})
-fig = plt.figure(figsize=(13, 12.4))
-ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(0, 124); ax.axis('off')
+fig = plt.figure(figsize=(13, 13.2))
+ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(-8, 124); ax.axis('off')
 
 def box(x, y, w, h, fc='white', ec=INK2, lw=1.2, r=0.6, **kw):
     ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle=f'round,pad=0,rounding_size={r}',
@@ -166,6 +166,12 @@ intervention(3, 'Key pair', 'B differs in KEY only',
 intervention(66, 'Phase pair', 'B differs in PHASE only',
              [('G', 'V'), ('C', 'I'), ('C', 'I')], 'F',
              [('F', 'IV'), ('G', 'V'), ('C', 'I')], 'C', 'another piece, same key (C major)')
+
+box(3, -7, 124.5, 7, fc='#fff5f8', ec=HL, lw=1.2)
+text(65.25, -2.3, 'Why swap instead of optimise?  Swapping only uses a vector the model itself produced on a real input (B).',
+     fontsize=9.5, color=INK)
+text(65.25, -5.0, "If that natural vector changes the choice to B's answer, the information really present in that state "
+     'is causally used by the model.', fontsize=9.5, color=INK)
 
 out = sys.argv[1]
 fig.savefig(out + '.png', dpi=200, facecolor='white')
