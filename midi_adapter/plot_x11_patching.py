@@ -7,6 +7,7 @@ vector at the pre-downbeat step is swapped from B. Numbers from the r4 log.
 """
 import sys
 import matplotlib
+LA, LB = (sys.argv[2] if len(sys.argv) > 2 else 'ab')  # panel letters, e.g. 'de' in the combined figure
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
@@ -108,17 +109,17 @@ LEG = ([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')]
           Line2D([], [], color='black', lw=1.6, alpha=0.5, marker='o', ms=4, mfc='white', markeredgecolor='black'),
           Line2D([], [], color='black', lw=1.1, ls='--'), Line2D([], [], color='none')],
        [MLAB[m] for m in ('base', 'finetune', 'random')]
-       + ['b: swapped, trained keys', 'b: swapped, held-out keys', 'b: no swap, all keys', 'chance = 1/24 ≈ 0.04'])
+       + [f'{LB}: swapped, trained keys', f'{LB}: swapped, held-out keys', f'{LB}: no swap, all keys', 'chance = 1/24 ≈ 0.04'])
 fig.tight_layout()
 # group header over the three intervention panels
 fig.canvas.draw()
 b1, b3 = axes[1].get_position(), axes[3].get_position()
 ytop = b1.y1 + 0.075
-fig.text(b1.x0, ytop + 0.012, 'b   Intervention: swap B\'s last-step vector into A at one layer',
+fig.text(b1.x0, ytop + 0.012, f'{LB}   Intervention results: swap B\'s last-step vector into A at one layer',
          fontsize=11, weight='bold', color=INK, ha='left', va='bottom')
 fig.add_artist(plt.Line2D([b1.x0, b3.x1], [ytop, ytop], color=INK2, lw=1, transform=fig.transFigure))
 a0 = axes[0].get_position()
-fig.text(a0.x0, ytop + 0.012, 'a   Behavioural test', fontsize=11, weight='bold', color=INK,
+fig.text(a0.x0, ytop + 0.012, f'{LA}   Behavioural test results', fontsize=11, weight='bold', color=INK,
          ha='left', va='bottom')
 fig.add_artist(plt.Line2D([a0.x0, a0.x1], [ytop, ytop], color=INK2, lw=1, transform=fig.transFigure))
 fig.legend(*LEG, loc='upper center', ncol=7, frameon=False, fontsize=9.5,
