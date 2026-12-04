@@ -109,13 +109,13 @@ def behaviour(y, label, ctx, ans, ans_f, probs, note):
         text(113.75, y + 11 - k * 2.6, line, fontsize=8.5, color=INK if k == 0 else INK2,
              weight='bold' if k == 0 else 'normal')
 
-behaviour(68, 'Example 1   C F G → ?   (answer C)', [('C', 'I'), ('F', 'IV'), ('G', 'V')], 'C', 'I',
+behaviour(68, 'Any bar  (context ends anywhere in the cycle), e.g.  C F G → ?   (answer C)', [('C', 'I'), ('F', 'IV'), ('G', 'V')], 'C', 'I',
           [('C', 'I', '0.31', 'ans'), ('C♯', 'I', '0.01', None), ('D', 'I', '0.03', None),
            ('⋮', None, '', None), ('F', 'IV', '0.14', None), ('G', 'V', '0.22', 'src'),
            ('⋮', None, '', None)],
           ['Correct if the top version', 'is the rule chord.', 'Accuracy = share of contexts',
            'where it is. Chance = 1/24.'])
-behaviour(44, 'Example 2   G C C → ?   (answer F, the hard "after I" case)',
+behaviour(44, 'After I  (context ends on the tonic), e.g.  G C C → ?   (answer F)',
           [('G', 'V'), ('C', 'I'), ('C', 'I')], 'F', 'IV',
           [('C', 'I', '0.20', None), ('C♯', 'I', '0.01', None), ('D', 'I', '0.02', None),
            ('⋮', None, '', None), ('F', 'IV', '0.28', 'ans'), ('G', 'V', '0.19', 'src'),
