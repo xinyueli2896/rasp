@@ -78,7 +78,7 @@ for k, m in enumerate(('base', 'finetune', 'random')):
 ax.set_xticks([0, 1]); ax.set_xticklabels(['Any bar', 'After tonic chord'])
 ax.set_ylim(0, 0.45); ax.set_ylabel('Picks the rule chord (of 24)')
 ax.axhline(1 / 24, color=INK2, lw=1, ls=':', zorder=1)
-ax.set_title('a   Behaviour', loc='left', fontsize=11, color=INK, weight='bold')
+ax.set_title('Rule-chord picks', loc='left', fontsize=10.5, color=INK)
 from matplotlib.lines import Line2D
 h = [Patch(fc='#777777'), Patch(fc='#777777', alpha=0.45, hatch='///', ec='white'),
      Line2D([], [], color=INK2, lw=1, ls=':')]
@@ -88,7 +88,7 @@ clean(ax)
 # b-d) raw IIA, one panel per pair type, one line per model
 L = list(range(13))
 for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
-                        ('b   Key pairs', 'c   Phase pairs', 'd   After-tonic-chord pairs')):
+                        ('Key pairs', 'Phase pairs', 'After-tonic-chord pairs')):
     for m in ('base', 'finetune', 'random'):
         tr, ho = IIA_SPLIT[m][t]
         ax.plot(L, tr, color=MC[m], lw=2.2 if m != 'random' else 1.6, marker='o', ms=3.5,
@@ -97,7 +97,7 @@ for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
                 markeredgecolor=MC[m], markeredgewidth=0.9)
         ax.axhline(NOSWAP[m][t], color=MC[m], lw=1.1, ls='--', alpha=0.8)
     ax.axhline(1 / 24, color=INK2, lw=1, ls=':')
-    ax.set_title(title, loc='left', fontsize=11, color=INK, weight='bold')
+    ax.set_title(title, loc='left', fontsize=10.5, color=INK)
     ax.set_xlabel('Layer swapped (last step)')
     ax.set_xticks(range(0, 13, 2)); ax.set_xlim(-0.3, 12.3); ax.set_ylim(0, 0.45)
     clean(ax)
@@ -105,14 +105,26 @@ axes[1].set_ylabel("IIA: swapped run picks B's answer")
 
 # one shared model legend for the whole figure
 from matplotlib.lines import Line2D
-fig.legend([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')]
-           + [Line2D([], [], color=INK2, lw=2, marker='o', ms=4),
-              Line2D([], [], color=INK2, lw=1.6, alpha=0.5, marker='o', ms=4, mfc='white', markeredgecolor=INK2),
-              Line2D([], [], color=INK2, lw=1.1, ls='--'), Line2D([], [], color=INK2, lw=1, ls=':')],
-           [MLAB[m] for m in ('base', 'finetune', 'random')]
-           + ['b–d: trained keys', 'b–d: held-out keys', 'b–d: no swap (all pairs)', 'chance (1/24)'], loc='upper center', ncol=7,
-           frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, 1.07))
+LEG = ([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')]
+       + [Line2D([], [], color=INK2, lw=2, marker='o', ms=4),
+          Line2D([], [], color=INK2, lw=1.6, alpha=0.5, marker='o', ms=4, mfc='white', markeredgecolor=INK2),
+          Line2D([], [], color=INK2, lw=1.1, ls='--'), Line2D([], [], color=INK2, lw=1, ls=':')],
+       [MLAB[m] for m in ('base', 'finetune', 'random')]
+       + ['b: trained keys', 'b: held-out keys', 'b: no swap (all pairs)', 'chance (1/24)'])
 fig.tight_layout()
+# group header over the three intervention panels
+fig.canvas.draw()
+b1, b3 = axes[1].get_position(), axes[3].get_position()
+ytop = b1.y1 + 0.075
+fig.text(b1.x0, ytop + 0.012, 'b   Intervention: swap B\'s last-step vector into A at one layer',
+         fontsize=11, weight='bold', color=INK, ha='left', va='bottom')
+fig.add_artist(plt.Line2D([b1.x0, b3.x1], [ytop, ytop], color=INK2, lw=1, transform=fig.transFigure))
+a0 = axes[0].get_position()
+fig.text(a0.x0, ytop + 0.012, 'a   Behavioural test', fontsize=11, weight='bold', color=INK,
+         ha='left', va='bottom')
+fig.add_artist(plt.Line2D([a0.x0, a0.x1], [ytop, ytop], color=INK2, lw=1, transform=fig.transFigure))
+fig.legend(*LEG, loc='upper center', ncol=7, frameon=False, fontsize=9.5,
+           bbox_to_anchor=(0.5, -0.02), bbox_transform=fig.transFigure)
 out = sys.argv[1]
 fig.savefig(out + '.png', dpi=200, facecolor='white', bbox_inches='tight')
 fig.savefig(out + '.pdf', facecolor='white', bbox_inches='tight')
