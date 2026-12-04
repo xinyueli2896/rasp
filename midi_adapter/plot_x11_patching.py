@@ -1,7 +1,7 @@
 """X11 copy-free patching figure (run r4, --foreign, whole-bar readout).
 
 Share of the full-swap effect carried by one hidden vector at the pre-downbeat
-step, per layer: (IIA_L - IIA_0) / (full_swap - IIA_0). Numbers from the r4 log.
+step, per layer: (IIA_L - no_swap) / (full_swap - no_swap). Numbers from the r4 log.
 
     python midi_adapter/plot_x11_patching.py OUT_PREFIX
 """
@@ -22,6 +22,10 @@ IIA = {  # model -> type -> IIA by layer 0..12 (all tonics)
 FULL = {'base': {'key': .38, 'phase': .31, 'after_I': .35},
         'finetune': {'key': .31, 'phase': .25, 'after_I': .21},
         'random': {'key': .04, 'phase': .04, 'after_I': .03}}
+NOSWAP = {  # unpatched A run picks B's answer (r4 pairs.csv, layer-0 rows, base_pred == cf)
+    'base': {'key': .037, 'phase': .134, 'after_I': .148},
+    'finetune': {'key': .037, 'phase': .059, 'after_I': .073},
+    'random': {'key': .045, 'phase': .036, 'after_I': .030}}
 BEH = {  # unpatched whole-bar accuracy, trained / held-out keys (r4)
     'base': {'any': (.36, .37), 'after_I': (.36, .39)},
     'finetune': {'any': (.26, .28), 'after_I': (.19, .21)},
@@ -37,11 +41,14 @@ L = list(range(13))
 for ax, m, title in zip(axes[:2], ('base', 'finetune'), ('Pretrained base', 'Finetune baseline')):
     for t in ('phase', 'after_I', 'key'):
         y, f = IIA[m][t], FULL[m][t]
-        share = [(v - y[0]) / (f - y[0]) for v in y]
+        b0 = NOSWAP[m][t]
+        share = [(v - b0) / (f - b0) for v in y]
         ax.plot(L, share, color=COL[t], lw=2.2 if t != 'phase' else 1.4,
                 ls='-' if t != 'phase' else '--', marker='o', ms=3.5,
                 markeredgecolor='white', markeredgewidth=0.7, label=LAB[t])
     ax.axhline(1, color=INK2, lw=1, ls=':')
+    ax.axhline(0, color=INK2, lw=0.8, ls=':')
+    ax.text(12.2, 0.03, 'no swap = 0', fontsize=8, color=INK2, ha='right', va='bottom')
     ax.text(0.2, 1.03, 'full swap = 1', fontsize=8, color=INK2, ha='left', va='bottom')
     ax.set_title(title, loc='left', fontsize=11, color=INK)
     ax.set_xlabel('Layer patched (one vector, step before the next bar)')
@@ -50,7 +57,7 @@ for ax, m, title in zip(axes[:2], ('base', 'finetune'), ('Pretrained base', 'Fin
     for s in ('top', 'right'):
         ax.spines[s].set_visible(False)
 axes[0].set_ylabel('Share of full-swap effect')
-axes[1].legend(frameon=False, fontsize=8.5, loc='lower right')
+axes[1].legend(frameon=False, fontsize=8.5, loc='center left', bbox_to_anchor=(0.0, 0.55))
 
 ax = axes[2]
 groups = ['any', 'after_I']
