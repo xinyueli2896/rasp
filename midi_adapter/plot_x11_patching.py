@@ -20,6 +20,22 @@ IIA = {  # model -> type -> IIA by layer 0..12 (all tonics)
                  'after_I': [.08, .08, .08, .08, .09, .13, .17, .22, .24, .24, .23, .21, .23]},
     'random': {'key': [.04] * 13, 'phase': [.04] * 13, 'after_I': [.03] * 13},
 }
+IIA_SPLIT = {  # (trained, held-out) IIA by layer, from r4 summary.csv (part column)
+    'base': {'key': ([.06, .05, .05, .05, .06, .08, .09, .12, .21, .27, .32, .36, .39],
+                     [.07, .06, .07, .07, .07, .08, .09, .13, .22, .28, .34, .41, .41]),
+             'phase': ([.13, .13, .15, .15, .17, .20, .26, .29, .34, .32, .32, .30, .33],
+                       [.16, .17, .18, .18, .19, .24, .29, .31, .36, .36, .35, .31, .36]),
+             'after_I': ([.15, .15, .15, .16, .18, .23, .28, .33, .37, .37, .37, .35, .37],
+                         [.18, .18, .19, .19, .20, .25, .31, .36, .38, .40, .39, .38, .41])},
+    'finetune': {'key': ([.05, .06, .06, .06, .08, .09, .12, .14, .19, .23, .26, .30, .33],
+                         [.04, .05, .05, .05, .06, .07, .11, .14, .20, .23, .25, .32, .34]),
+                 'phase': ([.06, .06, .06, .07, .08, .11, .15, .19, .20, .19, .19, .19, .24],
+                           [.09, .10, .09, .09, .09, .15, .21, .23, .24, .27, .25, .28, .32]),
+                 'after_I': ([.07, .07, .07, .07, .08, .12, .15, .20, .23, .22, .22, .20, .22],
+                             [.10, .11, .11, .11, .12, .16, .19, .25, .26, .27, .25, .23, .27])},
+    'random': {'key': ([.05] * 13, [.03] * 13), 'phase': ([.04] * 13, [.02] * 13),
+               'after_I': ([.04] * 13, [.01] * 13)},
+}
 FULL = {'base': {'key': .38, 'phase': .31, 'after_I': .35},
         'finetune': {'key': .31, 'phase': .25, 'after_I': .21},
         'random': {'key': .04, 'phase': .04, 'after_I': .03}}
@@ -74,8 +90,11 @@ L = list(range(13))
 for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
                         ('b   Key pairs', 'c   Phase pairs', 'd   After-tonic-chord pairs')):
     for m in ('base', 'finetune', 'random'):
-        ax.plot(L, IIA[m][t], color=MC[m], lw=2.2 if m != 'random' else 1.6, marker='o', ms=3.5,
+        tr, ho = IIA_SPLIT[m][t]
+        ax.plot(L, tr, color=MC[m], lw=2.2 if m != 'random' else 1.6, marker='o', ms=3.5,
                 markeredgecolor='white', markeredgewidth=0.7, label=MLAB[m])
+        ax.plot(L, ho, color=MC[m], lw=1.6, alpha=0.5, marker='o', ms=3.5, mfc='white',
+                markeredgecolor=MC[m], markeredgewidth=0.9)
         ax.axhline(NOSWAP[m][t], color=MC[m], lw=1.1, ls='--', alpha=0.8)
     ax.axhline(1 / 24, color=INK2, lw=1, ls=':')
     ax.set_title(title, loc='left', fontsize=11, color=INK, weight='bold')
@@ -87,9 +106,11 @@ axes[1].set_ylabel("IIA: swapped run picks B's answer")
 # one shared model legend for the whole figure
 from matplotlib.lines import Line2D
 fig.legend([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')]
-           + [Line2D([], [], color=INK2, lw=2, marker='o', ms=4), Line2D([], [], color=INK2, lw=1.1, ls='--'), Line2D([], [], color=INK2, lw=1, ls=':')],
+           + [Line2D([], [], color=INK2, lw=2, marker='o', ms=4),
+              Line2D([], [], color=INK2, lw=1.6, alpha=0.5, marker='o', ms=4, mfc='white', markeredgecolor=INK2),
+              Line2D([], [], color=INK2, lw=1.1, ls='--'), Line2D([], [], color=INK2, lw=1, ls=':')],
            [MLAB[m] for m in ('base', 'finetune', 'random')]
-           + ['b–d: swapped at layer L', 'b–d: no swap (same pairs)', 'chance (1/24)'], loc='upper center', ncol=6,
+           + ['b–d: trained keys', 'b–d: held-out keys', 'b–d: no swap (all pairs)', 'chance (1/24)'], loc='upper center', ncol=7,
            frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, 1.07))
 fig.tight_layout()
 out = sys.argv[1]
