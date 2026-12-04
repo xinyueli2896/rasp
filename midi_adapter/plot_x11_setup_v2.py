@@ -104,7 +104,7 @@ def behaviour(y, label, ctx, ans, ans_f, probs, note):
                  weight='bold')
         if tag == 'src':
             text(77, yy + 1.1, '(the unedited G bar)', fontsize=8, color=INK2, ha='left')
-    box(100, y + 1, 27.5, 12.5, fc='#fafafa', ec=GRID)
+    box(100, y - 0.5, 27.5, 14, fc='#fafafa', ec=GRID)
     for k, line in enumerate(note):
         text(113.75, y + 11 - k * 2.6, line, fontsize=8.5 if not line.startswith('(') else 7.8,
              color=INK2 if line.startswith('(') else INK)
@@ -119,8 +119,8 @@ behaviour(44, 'After I  (context ends on the tonic), e.g.  G C C → ?   (answer
           [('C', 'I', '0.20', None), ('C♯', 'I', '0.01', None), ('D', 'I', '0.02', None),
            ('⋮', None, '', None), ('F', 'IV', '0.28', 'ans'), ('G', 'V', '0.19', 'src'),
            ('⋮', None, '', None)],
-          ['Same last chord (C) as', 'F G C → C, so only the', 'PHASE tells F from C.',
-           '(probabilities illustrative)'])
+          ['The model must understand the', 'PHASE, not just recall which bar', 'follows the previous one:',
+           'C can go to either C or F.', '(probabilities illustrative)'])
 sep(37)
 
 # ---------------- c: intervention ----------------
