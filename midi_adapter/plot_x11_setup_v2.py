@@ -86,7 +86,7 @@ def behaviour(y, label, ctx, ans, ans_f, probs, note):
     text(49.5, y + 6.4, 'scores each version', fontsize=8, color=INK2)
     arrow(21, y + 1.5, 28.5, y + 1.5)
     box(28.8, y - 1.2, 10, 5.4, fc='white', ec=INK2)
-    text(33.8, y + 1.5, 're-voice into\n24 chords', fontsize=7.8)
+    text(33.8, y + 1.5, 'transpose to\n24 chords', fontsize=7.8)
     arrow(38.9, y + 1.5, 49.5, y + 3.3, rad=0.2)
     # fan of candidates
     arrow(57.2, y + 8, 63, y + 8)
