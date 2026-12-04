@@ -124,7 +124,7 @@ behaviour(44, 'After I  (context ends on the tonic), e.g.  G C C → ?   (answer
 sep(37)
 
 # ---------------- c: intervention ----------------
-text(2, 33.5, 'c   Intervention: which variable does the model use?  Run A, but take one hidden state from B',
+text(2, 33.5, 'c   Intervention: run A, but swap in B\'s hidden state at the LAST step, one layer at a time',
      ha='left', fontsize=13, weight='bold')
 
 def grid(x0, y0, cell=0.95, rowh=0.72, hl=None):
@@ -134,6 +134,8 @@ def grid(x0, y0, cell=0.95, rowh=0.72, hl=None):
             fc = (HL if (last and i == hl) else ('#e2e2e2' if last else '#f1f1f1'))
             ax.add_patch(Rectangle((x0 + j * cell, y0 + i * rowh), cell * 0.9, rowh * 0.82,
                                    fc=fc, ec='none'))
+    ax.add_patch(Rectangle((x0 + 12 * cell - 0.25, y0 - 0.25), cell * 0.9 + 0.5, 13 * rowh + 0.4,
+                           fc='none', ec=HL, lw=1.1, ls='--'))
     return x0 + 12 * cell + cell * 0.45, y0
 
 def intervention(x, title, sub, a_items, a_ans, b_items, b_ans, b_note):
@@ -154,8 +156,9 @@ def intervention(x, title, sub, a_items, a_ans, b_items, b_ans, b_note):
     gx2, gy2 = grid(x + 33, 7.5, hl=8)
     arrow(gx + 0.6, 19.5 + 8 * 0.72 + 0.3, gx2 + 0.6, 7.5 + 8 * 0.72 + 0.4, col=HL, lw=1.8, rad=-0.35)
     text(x + 49, 24.5, 'hidden states\n(layers × steps)', fontsize=7.3, color=INK2, ha='left')
-    text(x + 49.5, 17.4, 'copy ONE\nvector', fontsize=7.6, color=HL, ha='left')
-    text(x + 33 + 6, 5.6, 'last column = step before bar 4', fontsize=7.3, color=INK2)
+    text(x + 49.5, 17.4, "copy the LAST step's\nvector at layer L", fontsize=7.6, color=HL, ha='left')
+    text(x + 33 + 6, 5.6, 'dashed = last step (before bar 4); swapped one layer at a time, L = 0…12',
+         fontsize=7.3, color=HL)
     text(x + 49.5, 10.5, 'patched\nA run', fontsize=8, color=HL, ha='left')
     text(x + 2, 3.4, f'IIA = share of pairs where the patched A run now picks {b_ans} (B\'s answer).  '
          'Full swap: run all of B.', ha='left', fontsize=7.8, color=INK)
