@@ -19,6 +19,8 @@ them (chord_acc weighted by prompts per chord, chord tones by notes):
     seq_un     % of held-out sequences whose EVERY generated bar is the rule chord
     ct         % chord tones, all chords
     ct_un      % chord tones, held-out chords
+    seq_ft     as seq_un, on the finetune (trained) chords
+    ct_ft      % chord tones, finetune chords
 """
 from __future__ import annotations
 
@@ -33,7 +35,8 @@ import sys
 MODELS = [('Data', 'data'), ('Pretrain', 'pretrain'), ('cp_bass_ft', 'finetune'),
           ('cp_yy_frozen', 'frozen'), ('cp_yy_lora', 'lora'),
           ('cp_yy_trainar', 'trainar'), ('cp_yy_scratch', 'scratch')]
-METRICS = ['acc', 'acc_ft', 'acc_un', 'acc_unM', 'acc_unm', 'seq_un', 'ct', 'ct_un']
+METRICS = ['acc', 'acc_ft', 'acc_un', 'acc_unM', 'acc_unm', 'seq_un', 'ct', 'ct_un',
+           'seq_ft', 'ct_ft']
 
 
 def model_of(label: str) -> str | None:
@@ -76,7 +79,8 @@ def summarise(path: str) -> tuple[dict, str]:
             'acc': acc(pc, allc), 'acc_ft': acc(pc, ft), 'acc_un': acc(pc, unseen),
             'acc_unM': acc(pc, [c for c in unseen if not c.endswith('m')]),
             'acc_unm': acc(pc, [c for c in unseen if c.endswith('m')]),
-            'seq_un': seq(pc, unseen), 'ct': ct(pc, allc), 'ct_un': ct(pc, unseen)}
+            'seq_un': seq(pc, unseen), 'ct': ct(pc, allc), 'ct_un': ct(pc, unseen),
+            'seq_ft': seq(pc, ft), 'ct_ft': ct(pc, ft)}
     return out, ' '.join(unseen)
 
 
