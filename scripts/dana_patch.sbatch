@@ -47,7 +47,7 @@ if ! "$PY" -c "import sys, torch; sys.exit(not torch.cuda.is_available())"; then
 fi
 echo "started $(date -Is)"
 "$PY" -m midi_adapter.cadence_patching --data_prefix "$DATA_PREFIX" --out_dir "$OUT" \
-    --ctx_bars "$CTX_BARS" --readout "${READOUT:-both}" --bar_batch "${BAR_BATCH:-8}" \
+    --ctx_bars "$CTX_BARS" --readout "${READOUT:-both}" --bar_batch "${BAR_BATCH:-8}" --patch_steps "${PATCH_STEPS:-last}" \
     --model base="$BASE_CKPT" --model finetune="$FT_RUN" --model random=random:0 \
     "${EXTRA[@]}" $([[ "${FOREIGN:-0}" == 1 ]] && echo --foreign)
 echo "finished $(date -Is)"

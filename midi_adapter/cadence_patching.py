@@ -476,6 +476,9 @@ def main():
     p.add_argument('--foreign', action='store_true',
                    help='copy-free pairs: phase sources from another piece, candidates '
                         're-voice a bar from a third piece (see make_pairs_foreign)')
+    p.add_argument('--patch_steps', choices=['last', 'all', 'both'], default='last',
+                   help='patch the last context step only, every context step at '
+                        'the layer, or both (doubles the patched passes)')
     p.add_argument('--allow_cpu', action='store_true')
     args = p.parse_args()
 
@@ -488,6 +491,7 @@ def main():
     pairs = (make_pairs_foreign if args.foreign else make_pairs)(
         args.data_prefix, rule, args.ctx_bars, args.per_span,
                        args.max_spans, args.seed)
+    modes = ['last', 'all'] if args.patch_steps == 'both' else [args.patch_steps]
     pos = args.ctx_bars * BAR                         # predicts the downbeat
 
     readouts = ['downbeat', 'bar'] if args.readout == 'both' else [args.readout]
@@ -538,14 +542,17 @@ def main():
                 # chord-root-only credit for the unpatched base
                 root_ok = [float(chord_root(int(nb[j].argmin())) == chord_root(q['base_rule']))
                            for j, q in enumerate(ch)]
-                for layer in range(L1):
-                    npt = score(b_ctx, None, b_cand, patch=(layer, pos, hs[layer][:, pos]))
+                for steps, layer in [(m, l) for m in modes for l in range(L1)]:
+                    # last: one vector (last context step); all: every context
+                    # step (sos .. last) at that layer
+                    pp = pos if steps == 'last' else slice(0, pos + 1)
+                    npt = score(b_ctx, None, b_cand, patch=(layer, pp, hs[layer][:, pp]))
                     lp = F.log_softmax(-npt, -1)
                     pred = npt.argmin(-1).tolist()
                     cf_cr = credit(npt, [q['cf'] for q in ch])
                     for j, q in enumerate(ch):
                         rows.append(dict(
-                            model=name, readout=ro, type=q['type'], layer=layer,
+                            model=name, readout=ro, steps=steps, type=q['type'], layer=layer,
                             tonic=CHORD_NAMES[q['tonic']], heldout=q['heldout'],
                             split=q['split'], span=q['span'], shift=q['shift'],
                             npc_downbeat=q['npc_downbeat'], npc_bar=q['npc_bar'],
@@ -575,11 +582,11 @@ def main():
     groups = collections.defaultdict(list)
     for r in rows:
         for part in ('all', 'held-out' if r['heldout'] else 'trained'):
-            groups[(r['model'], r['readout'], r['type'], part, r['layer'])].append(r)
+            groups[(r['model'], r['readout'], r['steps'], r['type'], part, r['layer'])].append(r)
     summ = []
-    for (m, ro, t, part, layer), rs in sorted(groups.items()):
+    for (m, ro, stp, t, part, layer), rs in sorted(groups.items()):
         cond = [r for r in rs if r['base_ok'] == 1 and r['src_ok'] == 1]
-        summ.append(dict(model=m, readout=ro, type=t, part=part, layer=layer, n=len(rs),
+        summ.append(dict(model=m, readout=ro, steps=stp, type=t, part=part, layer=layer, n=len(rs),
                          base_acc=np.mean([r['base_ok'] for r in rs]),
                          base_tie=np.mean([r['base_tie'] for r in rs]),
                          thin_downbeat=np.mean([r['npc_downbeat'] < 3 for r in rs]),
@@ -603,18 +610,18 @@ def main():
     print('tie = unpatched best two candidates within 1e-3 nats')
     for ro in readouts:
         print(f'readout {ro}')
-        for m in dict.fromkeys(r['model'] for r in rows):
+        for m, stp in [(m, st) for m in dict.fromkeys(r['model'] for r in rows) for st in modes]:
             for t in ('key', 'phase', 'phase_after_I'):
                 ss = [s for s in summ if s['model'] == m and s['readout'] == ro
-                      and s['type'] == t and s['part'] == 'all']
+                      and s['steps'] == stp and s['type'] == t and s['part'] == 'all']
                 if not ss:
                     continue
-                print(f'  {m:<9}{t:<14} base_acc {ss[0]["base_acc"]:.2f}  src_acc {ss[0]["src_acc"]:.2f}  '
+                print(f'  {m:<9}{stp:<5}{t:<14} base_acc {ss[0]["base_acc"]:.2f}  src_acc {ss[0]["src_acc"]:.2f}  '
                       f'root {ss[0]["base_root_acc"]:.2f}  tie {ss[0]["base_tie"]:.2f}  '
                       f'full swap -> cf {ss[0]["full_cf"]:.2f} / stays {ss[0]["full_stay"]:.2f}  '
                       f'n {ss[0]["n"]}  IIA: '
                       + ' '.join(f'{s["iia"]:.2f}' for s in ss))
-    s0 = [s for s in summ if s['part'] == 'all' and s['layer'] == 0]
+    s0 = [s for s in summ if s['part'] == 'all' and s['layer'] == 0 and s['steps'] == modes[0]]
     if s0:
         print(f'downbeats with <3 pitch classes: {s0[0]["thin_downbeat"]:.2f}, '
               f'with none: {s0[0]["empty_downbeat"]:.2f} (key pairs, all tonics)')
@@ -623,7 +630,7 @@ def main():
         for m in dict.fromkeys(r['model'] for r in rows):
             for t in ('key', 'phase', 'phase_after_I'):
                 g = {s['part']: s for s in summ if s['model'] == m and s['readout'] == ro
-                     and s['type'] == t and s['layer'] == 0}
+                     and s['type'] == t and s['layer'] == 0 and s['steps'] == modes[0]}
                 if 'trained' in g and 'held-out' in g:
                     tr, ho = g['trained'], g['held-out']
                     print(f'  {ro:<9}{m:<9}{t:<14} acc {tr["base_acc"]:.2f} / {ho["base_acc"]:.2f}   '
