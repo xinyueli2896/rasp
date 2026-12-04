@@ -105,7 +105,7 @@ def behaviour(y, label, ctx, ans, ans_f, probs, note):
             text(77, yy + 1.1, '✓ highest = the rule chord', fontsize=8.6, color=ccol(n, f), ha='left',
                  weight='bold')
         if tag == 'src':
-            text(77, yy + 1.1, '(the unedited G bar)', fontsize=8, color=INK2, ha='left')
+            text(77, yy + 1.1, '(the unedited G chord)', fontsize=8, color=INK2, ha='left')
     box(100, y - 0.5, 27.5, 14, fc='#fafafa', ec=GRID)
     for k, line in enumerate(note):
         text(113.75, y + 11 - k * 2.6, line, fontsize=8.5 if not line.startswith('(') else 7.8,
