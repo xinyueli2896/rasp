@@ -60,13 +60,13 @@ for k, m in enumerate(('base', 'finetune', 'random')):
             ax.text(xx + dx, v + 0.01, f'{v:.2f}', ha='center', va='bottom', fontsize=6.3,
                     color=INK, rotation=90)
 ax.set_xticks([0, 1]); ax.set_xticklabels(['Any bar', 'After tonic chord'])
-ax.set_ylim(0, 0.6); ax.set_ylabel('Picks the rule chord (of 24)')
+ax.set_ylim(0, 0.45); ax.set_ylabel('Picks the rule chord (of 24)')
 ax.axhline(1 / 24, color=INK2, lw=1, ls=':', zorder=1)
 ax.set_title('a   Behaviour', loc='left', fontsize=11, color=INK, weight='bold')
 from matplotlib.lines import Line2D
 h = [Patch(fc='#777777'), Patch(fc='#777777', alpha=0.45, hatch='///', ec='white'),
      Line2D([], [], color=INK2, lw=1, ls=':')]
-ax.legend(h, ['trained keys', 'held-out keys', 'chance (1/24)'], frameon=False, fontsize=8, loc='upper right')
+ax.legend(h[:2], ['trained keys', 'held-out keys'], frameon=False, fontsize=8, loc='upper center', bbox_to_anchor=(0.5, -0.09), ncol=2)
 clean(ax)
 
 # b-d) raw IIA, one panel per pair type, one line per model
@@ -80,7 +80,7 @@ for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
     ax.axhline(1 / 24, color=INK2, lw=1, ls=':')
     ax.set_title(title, loc='left', fontsize=11, color=INK, weight='bold')
     ax.set_xlabel('Layer swapped (last step)')
-    ax.set_xticks(range(0, 13, 2)); ax.set_xlim(-0.3, 12.3); ax.set_ylim(0, 0.6)
+    ax.set_xticks(range(0, 13, 2)); ax.set_xlim(-0.3, 12.3); ax.set_ylim(0, 0.45)
     clean(ax)
 axes[1].set_ylabel("IIA: swapped run picks B's answer")
 
