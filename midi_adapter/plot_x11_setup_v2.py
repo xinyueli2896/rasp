@@ -11,6 +11,10 @@ from matplotlib.patches import FancyBboxPatch, Rectangle, FancyArrowPatch
 INK, INK2, GRID = '#1f1f1f', '#6b6b6b', '#d9d9d9'
 CH = {'I': '#257de0', 'IV': '#2a9d8f', 'V': '#f47230'}
 HL = '#d62f6b'
+# one colour per chord NAME, so the same chord looks the same everywhere
+NAME_COL = {'C': '#257de0', 'F': '#2a9d8f', 'G': '#f47230', 'D': '#8e6bd1', 'A': '#b8860b'}
+def ccol(n, f):
+    return NAME_COL.get(n, CH.get(f, '#888888'))
 plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 10})
 fig = plt.figure(figsize=(13, 11.75))
 ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(-8, 111.5); ax.axis('off')
@@ -25,7 +29,8 @@ def arrow(x0, y0, x1, y1, col=INK2, lw=1.3, rad=0.0, ms=11):
     ax.add_patch(FancyArrowPatch((x0, y0), (x1, y1), arrowstyle='-|>', mutation_scale=ms,
                                  color=col, lw=lw, connectionstyle=f'arc3,rad={rad}'))
 def chord(x, y, n, f, w=5, h=4, sub=True, fs=11):
-    box(x, y, w, h, fc=CH[f], ec=CH[f], r=0.45)
+    c = ccol(n, f)
+    box(x, y, w, h, fc=c, ec=c, r=0.45)
     text(x + w / 2, y + h / 2 + (0.5 if sub else 0), n, color='white', fontsize=fs, weight='bold')
     if sub:
         text(x + w / 2, y + 1.0, f, color='white', fontsize=7)
@@ -91,13 +96,13 @@ def behaviour(y, label, ctx, ans, ans_f, probs, note):
         if n == '⋮':
             text(66, yy + 1, '⋮', fontsize=11, color=INK2); continue
         ax.plot([63.3, 63.8], [y + 8, yy + 1.1], color=GRID, lw=0.8)
-        col = CH[f] if tag else '#ececec'
+        col = ccol(n, f) if tag else '#ececec'
         box(64, yy, 5, 2.2, fc=col, ec=col, r=0.3)
         text(66.5, yy + 1.1, n, fontsize=8.8, weight='bold', color='white' if tag else INK)
         text(73.5, yy + 1.1, p, fontsize=9, family='DejaVu Sans Mono',
              weight='bold' if tag == 'ans' else 'normal')
         if tag == 'ans':
-            text(77, yy + 1.1, '✓ highest = the rule chord', fontsize=8.6, color=CH[f], ha='left',
+            text(77, yy + 1.1, '✓ highest = the rule chord', fontsize=8.6, color=ccol(n, f), ha='left',
                  weight='bold')
         if tag == 'src':
             text(77, yy + 1.1, '(the unedited G bar)', fontsize=8, color=INK2, ha='left')
