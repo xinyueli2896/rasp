@@ -116,7 +116,7 @@ behaviour(68, 'Any bar  (context ends anywhere in the cycle), e.g.  C F G → ? 
            ('⋮', None, '', None), ('F', 'IV', '0.14', None), ('G', 'V', '0.22', 'src'),
            ('⋮', None, '', None)],
           ['Given the context, can the', 'model pick the correct next', 'chord out of 24 chords?', '(12 roots × major/minor; chance 1/24)'])
-behaviour(44, 'After I  (context ends on the tonic), e.g.  G C C → ?   (answer F)',
+behaviour(44, 'After tonic chord  (context ends on I), e.g.  G C C → ?   (answer F)',
           [('G', 'V'), ('C', 'I'), ('C', 'I')], 'F', 'IV',
           [('C', 'I', '0.20', None), ('C♯', 'I', '0.01', None), ('D', 'I', '0.02', None),
            ('⋮', None, '', None), ('F', 'IV', '0.28', 'ans'), ('G', 'V', '0.19', 'src'),

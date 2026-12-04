@@ -28,7 +28,7 @@ BEH = {  # unpatched whole-bar accuracy, trained / held-out keys (r4)
     'random': {'any': (.04, .03), 'after_I': (.05, .01)}}
 INK, INK2, GRID = '#1f1f1f', '#6b6b6b', '#e6e6e6'
 COL = {'key': '#257de0', 'after_I': '#2a9d8f', 'phase': '#8fcfc6'}
-LAB = {'key': 'Key pairs', 'after_I': 'After-I pairs (phase)', 'phase': 'Phase pairs'}
+LAB = {'key': 'Key pairs', 'after_I': 'After-tonic pairs (phase)', 'phase': 'Phase pairs'}
 plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 10, 'axes.edgecolor': INK2,
                      'xtick.color': INK2, 'ytick.color': INK2})
 
@@ -64,7 +64,7 @@ for k, (m, c, lab) in enumerate((('base', '#257de0', 'Pretrained'), ('finetune',
         ax.bar(xx + w * 0.23, ho, w * 0.44, color=c, alpha=0.45, hatch='///', edgecolor='white', lw=0)
         ax.text(xx - w * 0.23, tr + 0.01, f'{tr:.2f}', ha='center', fontsize=6.3, color=INK, rotation=90, va='bottom')
         ax.text(xx + w * 0.23, ho + 0.01, f'{ho:.2f}', ha='center', fontsize=6.3, color=INK, rotation=90, va='bottom')
-ax.set_xticks(list(xs)); ax.set_xticklabels(['Any bar', 'After I'])
+ax.set_xticks(list(xs)); ax.set_xticklabels(['Any bar', 'After tonic\nchord'])
 ax.set_ylim(0, 0.6); ax.set_title('Behaviour: picks the rule chord', loc='left', fontsize=11, color=INK)
 ax.axhline(1 / 24, color=INK2, lw=1, ls=':', label='chance 1/24')
 from matplotlib.patches import Patch
