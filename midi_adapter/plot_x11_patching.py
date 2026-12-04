@@ -22,6 +22,10 @@ IIA = {  # model -> type -> IIA by layer 0..12 (all tonics)
 FULL = {'base': {'key': .38, 'phase': .31, 'after_I': .35},
         'finetune': {'key': .31, 'phase': .25, 'after_I': .21},
         'random': {'key': .04, 'phase': .04, 'after_I': .03}}
+BEH = {  # unpatched whole-bar accuracy, trained / held-out keys (r4)
+    'base': {'any': (.36, .37), 'after_I': (.36, .39)},
+    'finetune': {'any': (.26, .28), 'after_I': (.19, .21)},
+    'random': {'any': (.04, .03), 'after_I': (.05, .01)}}
 INK, INK2, GRID = '#1f1f1f', '#6b6b6b', '#e6e6e6'
 COL = {'key': '#257de0', 'after_I': '#2a9d8f', 'phase': '#8fcfc6'}
 LAB = {'key': 'Key pairs', 'after_I': 'After-I pairs (phase)', 'phase': 'Phase pairs'}
@@ -49,18 +53,25 @@ axes[0].set_ylabel('Share of full-swap effect')
 axes[1].legend(frameon=False, fontsize=8.5, loc='lower right')
 
 ax = axes[2]
-types = ['key', 'phase', 'after_I']
-xs = range(3); w = 0.26
+groups = ['any', 'after_I']
+xs = range(2); w = 0.26
 for k, (m, c, lab) in enumerate((('base', '#257de0', 'Pretrained'), ('finetune', '#f47230', 'Finetune'),
                                  ('random', '#a3a3a3', 'Random init'))):
-    vals = [FULL[m][t] for t in types]
-    ax.bar([x + (k - 1) * w for x in xs], vals, w * 0.92, color=c, label=lab)
-    for x, v in zip(xs, vals):
-        ax.text(x + (k - 1) * w, v + 0.01, f'{v:.2f}', ha='center', fontsize=7.5, color=INK)
-ax.set_xticks(list(xs)); ax.set_xticklabels(['Key', 'Phase', 'After I'])
-ax.set_ylim(0, 0.5); ax.set_title('Full swap: picks B\'s rule chord', loc='left', fontsize=11, color=INK)
-ax.axhline(1 / 24, color=INK2, lw=1, ls=':'); ax.text(-0.45, 1 / 24 + 0.008, 'chance', fontsize=7.5, color=INK2, ha='left')
-ax.legend(frameon=False, fontsize=8.5, loc='upper left')
+    for x, g in zip(xs, groups):
+        tr, ho = BEH[m][g]
+        xx = x + (k - 1) * w
+        ax.bar(xx - w * 0.23, tr, w * 0.44, color=c, label=lab if g == 'any' else None, zorder=2)
+        ax.bar(xx + w * 0.23, ho, w * 0.44, color=c, alpha=0.45, hatch='///', edgecolor='white', lw=0)
+        ax.text(xx - w * 0.23, tr + 0.01, f'{tr:.2f}', ha='center', fontsize=6.3, color=INK, rotation=90, va='bottom')
+        ax.text(xx + w * 0.23, ho + 0.01, f'{ho:.2f}', ha='center', fontsize=6.3, color=INK, rotation=90, va='bottom')
+ax.set_xticks(list(xs)); ax.set_xticklabels(['Any bar', 'After I'])
+ax.set_ylim(0, 0.6); ax.set_title('Behaviour: picks the rule chord', loc='left', fontsize=11, color=INK)
+ax.axhline(1 / 24, color=INK2, lw=1, ls=':', label='chance 1/24')
+from matplotlib.patches import Patch
+h, l = ax.get_legend_handles_labels()
+h += [Patch(fc='#888888'), Patch(fc='#888888', alpha=0.45, hatch='///', ec='white')]
+l += ['trained keys', 'held-out keys']
+ax.legend(h, l, frameon=False, fontsize=7.8, loc='upper right', ncol=2)
 ax.grid(axis='y', color=GRID); ax.set_axisbelow(True)
 for s in ('top', 'right'):
     ax.spines[s].set_visible(False)
