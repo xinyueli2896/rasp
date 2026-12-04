@@ -16,8 +16,8 @@ NAME_COL = {'C': '#257de0', 'F': '#2a9d8f', 'G': '#f47230', 'D': '#8e6bd1', 'A':
 def ccol(n, f):
     return NAME_COL.get(n, CH.get(f, '#888888'))
 plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 10})
-fig = plt.figure(figsize=(13, 11.75))
-ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(-8, 111.5); ax.axis('off')
+fig = plt.figure(figsize=(13, 12.95))
+ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(-20, 111.5); ax.axis('off')
 
 def box(x, y, w, h, fc='white', ec=INK2, lw=1.2, r=0.6, **kw):
     ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle=f'round,pad=0,rounding_size={r}',
@@ -165,7 +165,7 @@ def intervention(x, title, sub, a_items, a_ans, b_items, b_ans, b_note):
          fontsize=7.3, color=HL)
     text(x + 49.5, 10.5, 'patched\nA run', fontsize=8, color=HL, ha='left')
     text(x + 2, 3.4, f'IIA = share of pairs where the patched A run now picks {b_ans} (B\'s answer).  '
-         'Full swap: run all of B.', ha='left', fontsize=7.8, color=INK)
+         'Full swap: see below.', ha='left', fontsize=7.8, color=INK)
 
 intervention(3, 'Key pair', 'B differs in KEY only',
              [('C', 'I'), ('F', 'IV'), ('G', 'V')], 'C',
@@ -174,10 +174,33 @@ intervention(66, 'Phase pair', 'B differs in PHASE only',
              [('G', 'V'), ('C', 'I'), ('C', 'I')], 'F',
              [('F', 'IV'), ('G', 'V'), ('C', 'I')], 'C', 'another piece, same key (C major)')
 
-box(3, -7, 124.5, 7, fc='#fff5f8', ec=HL, lw=1.2)
-text(65.25, -2.3, 'Why swap instead of optimise?  Swapping only uses a vector the model itself produced on a real input (B).',
+# per-layer swap vs full swap, side by side
+def mini_grid(x0, y0, mode, cell=0.62, rowh=0.5):
+    for j in range(13):
+        for i in range(13):
+            on = (mode == 'full') or (j == 12 and i == 8)
+            ax.add_patch(Rectangle((x0 + j * cell, y0 + i * rowh), cell * 0.88, rowh * 0.8,
+                                   fc=HL if on else '#ececec', ec='none'))
+    if mode != 'full':
+        text(x0 - 0.4, y0 + 8 * rowh + 0.2, 'L', fontsize=7, color=HL, ha='right')
+    text(x0 + 6.5 * cell, y0 - 0.9, 'steps →', fontsize=7, color=INK2)
+    text(x0 - 0.4, y0 + 13 * rowh - 0.6, 'layers ↑', fontsize=7, color=INK2, ha='right')
+
+box(3, -9.2, 124.5, 9.0, fc='#fcfcfc', ec=GRID)
+mini_grid(12, -7.0, 'one')
+text(22.5, -1.6, 'Per-layer swap (the curves)', ha='left', fontsize=9.5, weight='bold', color=HL)
+text(22.5, -4.9, "Copy ONE vector from B: the last step at layer L.\nRepeat for L = 0, 1, …, 12; one A run per layer.\nCurves = share of full swap: (IIA_L − IIA_0) / (full − IIA_0).",
+     ha='left', va='center', fontsize=8.2, color=INK)
+mini_grid(75, -7.0, 'full')
+text(85.5, -1.6, 'Full swap (the ceiling)', ha='left', fontsize=9.5, weight='bold', color=HL)
+text(85.5, -4.9, "Replace ALL hidden states: every step, every layer.\n= just run B, scored on the same 24 candidates.\n(the behavioural test on B)",
+     ha='left', va='center', fontsize=8.2, color=INK)
+
+
+box(3, -19, 124.5, 7, fc='#fff5f8', ec=HL, lw=1.2)
+text(65.25, -14.3, 'Why swap instead of optimise?  Swapping only uses a vector the model itself produced on a real input (B).',
      fontsize=9.5, color=INK)
-text(65.25, -5.0, "If that natural vector changes the choice to B's answer, the information really present in that state "
+text(65.25, -17.0, "If that natural vector changes the choice to B's answer, the information really present in that state "
      'is causally used by the model.', fontsize=9.5, color=INK)
 
 out = sys.argv[1]
