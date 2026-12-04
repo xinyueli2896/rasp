@@ -12,8 +12,8 @@ INK, INK2, GRID = '#1f1f1f', '#6b6b6b', '#d9d9d9'
 CH = {'I': '#257de0', 'IV': '#2a9d8f', 'V': '#f47230'}
 HL = '#d62f6b'
 plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 10})
-fig = plt.figure(figsize=(13, 13.2))
-ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(-8, 124); ax.axis('off')
+fig = plt.figure(figsize=(13, 11.75))
+ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 130); ax.set_ylim(-8, 111.5); ax.axis('off')
 
 def box(x, y, w, h, fc='white', ec=INK2, lw=1.2, r=0.6, **kw):
     ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle=f'round,pad=0,rounding_size={r}',
@@ -39,32 +39,29 @@ def qbox(x, y, w=5, h=4, label='?', col=INK2):
 def sep(y):
     ax.plot([2, 128], [y, y], color=GRID, lw=1)
 
-# ---------------- a: concept ----------------
-text(2, 121, 'a   The cadence rule = key + phase', ha='left', fontsize=13, weight='bold')
-text(2, 117.6, 'next chord = CADENCE[key][phase]: in C major the cycle I – IV – V – I repeats every 4 bars',
+# ---------------- a: concept (compact) ----------------
+text(2, 109, 'a   The cadence rule = key + phase', ha='left', fontsize=13, weight='bold')
+text(2, 105.9, 'next chord = CADENCE[key][phase]: in C major the cycle I – IV – V – I repeats every 4 bars',
      ha='left', fontsize=9.5, color=INK2)
 items = [('C', 'I'), ('F', 'IV'), ('G', 'V'), ('C', 'I'), ('C', 'I'), ('F', 'IV')]
-x0 = 22
-text(12, 110.5, 'chords', fontsize=10, ha='right', color=INK2)
-seq(x0, 108.5, items, w=7, h=4.2, gap=1.2, sub=False, fs=12)
-text(x0 + 6 * 8.2 + 2, 110.6, '…', fontsize=14, color=INK2)
-text(12, 103.5, 'phase', fontsize=10, ha='right', color=INK2)
+x0, st = 14, 6.4
+text(12, 101.3, 'chords', fontsize=9.5, ha='right', color=INK2)
+seq(x0, 99.6, items, w=5.6, h=3.4, gap=0.8, sub=False, fs=11)
+text(x0 + 6 * st + 1.5, 101.3, '…', fontsize=13, color=INK2)
+text(12, 97.1, 'phase', fontsize=9.5, ha='right', color=INK2)
 for k in range(6):
-    xc = x0 + k * 8.2 + 3.5
-    arrow(xc, 108.2, xc, 105.4, ms=8)
-    text(xc, 103.5, str(k % 4), fontsize=11, weight='bold')
-text(12, 99.4, 'key', fontsize=10, ha='right', color=INK2)
-box(x0, 98, 6 * 8.2 - 1.2, 2.8, fc='#eef4fc', ec=CH['I'], r=0.4)
-text(x0 + 3 * 8.2 - 0.6, 99.4, 'C major (same for every bar)', fontsize=9, color=CH['I'])
-box(80, 98, 47, 15.5, fc='#fafafa', ec=GRID)
-text(103.5, 110.6, 'To predict the next chord, a model needs', fontsize=9.3)
-text(103.5, 107.4, 'the KEY  (which I, IV, V)', fontsize=9.3, color=CH['I'], weight='bold')
-text(103.5, 104.4, 'and the PHASE  (where in the cycle)', fontsize=9.3, color=CH['IV'], weight='bold')
-text(103.5, 100.6, 'Same last chord C: after phase 3 → C, after phase 0 → F', fontsize=8.5, color=INK2)
-sep(95)
+    text(x0 + k * st + 2.8, 97.1, str(k % 4), fontsize=10.5, weight='bold')
+text(12, 93.8, 'key', fontsize=9.5, ha='right', color=INK2)
+box(x0, 92.6, 6 * st - 0.8, 2.4, fc='#eef4fc', ec=CH['I'], r=0.4)
+text(x0 + 3 * st - 0.4, 93.8, 'C major (same for every bar)', fontsize=8.8, color=CH['I'])
+box(62, 92.6, 65.5, 10.4, fc='#fafafa', ec=GRID)
+text(94.75, 100.7, 'To predict the next chord, a model needs the KEY (which I, IV, V)', fontsize=9.2)
+text(94.75, 97.8, 'and the PHASE (where in the cycle).', fontsize=9.2, color=CH['IV'], weight='bold')
+text(94.75, 94.8, 'Same last chord C: after phase 3 → C, after phase 0 → F', fontsize=8.5, color=INK2)
+sep(91.5)
 
 # ---------------- b: behavioural test ----------------
-text(2, 91.5, 'b   Behavioural test: which of 24 versions of one bar does the model find most likely next?',
+text(2, 88.5, 'b   Behavioural test: which of 24 versions of one bar does the model find most likely next?',
      ha='left', fontsize=13, weight='bold')
 
 def behaviour(y, label, ctx, ans, ans_f, probs, note):
@@ -154,6 +151,8 @@ def intervention(x, title, sub, a_items, a_ans, b_items, b_ans, b_note):
     text(xe + 2.8, 12.1, f'→ {a_ans}', fontsize=9.5, ha='left', weight='bold')
     text(x + 5, 8.6, 'piece A (original run)', ha='left', fontsize=7.8, color=INK2)
     gx2, gy2 = grid(x + 33, 7.5, hl=8)
+    for yy in (19.5, 7.5):
+        text(x + 32.6, yy + 8 * 0.72 + 0.3, 'layer L →', fontsize=7.2, color=HL, ha='right')
     arrow(gx + 0.6, 19.5 + 8 * 0.72 + 0.3, gx2 + 0.6, 7.5 + 8 * 0.72 + 0.4, col=HL, lw=1.8, rad=-0.35)
     text(x + 49, 24.5, 'hidden states\n(layers × steps)', fontsize=7.3, color=INK2, ha='left')
     text(x + 49.5, 17.4, "copy the LAST step's\nvector at layer L", fontsize=7.6, color=HL, ha='left')
