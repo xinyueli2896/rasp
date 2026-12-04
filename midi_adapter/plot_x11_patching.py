@@ -76,8 +76,8 @@ for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
     for m in ('base', 'finetune', 'random'):
         ax.plot(L, IIA[m][t], color=MC[m], lw=2.2 if m != 'random' else 1.6, marker='o', ms=3.5,
                 markeredgecolor='white', markeredgewidth=0.7, label=MLAB[m])
+        ax.axhline(NOSWAP[m][t], color=MC[m], lw=1.1, ls='--', alpha=0.8)
     ax.axhline(1 / 24, color=INK2, lw=1, ls=':')
-    ax.text(12.2, 1 / 24 + 0.006, 'chance', fontsize=7.5, color=INK2, ha='right', va='bottom')
     ax.set_title(title, loc='left', fontsize=11, color=INK, weight='bold')
     ax.set_xlabel('Layer swapped (last step)')
     ax.set_xticks(range(0, 13, 2)); ax.set_xlim(-0.3, 12.3); ax.set_ylim(0, 0.6)
@@ -85,8 +85,11 @@ for ax, t, title in zip(axes[1:], ('key', 'phase', 'after_I'),
 axes[1].set_ylabel("IIA: swapped run picks B's answer")
 
 # one shared model legend for the whole figure
-fig.legend([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')],
-           [MLAB[m] for m in ('base', 'finetune', 'random')], loc='upper center', ncol=3,
+from matplotlib.lines import Line2D
+fig.legend([Patch(fc=MC[m]) for m in ('base', 'finetune', 'random')]
+           + [Line2D([], [], color=INK2, lw=2, marker='o', ms=4), Line2D([], [], color=INK2, lw=1.1, ls='--'), Line2D([], [], color=INK2, lw=1, ls=':')],
+           [MLAB[m] for m in ('base', 'finetune', 'random')]
+           + ['b–d: swapped at layer L', 'b–d: no swap (same pairs)', 'chance (1/24)'], loc='upper center', ncol=6,
            frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, 1.07))
 fig.tight_layout()
 out = sys.argv[1]
