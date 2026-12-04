@@ -165,7 +165,7 @@ def intervention(x, title, sub, a_items, a_ans, b_items, b_ans, b_note):
          fontsize=7.3, color=HL)
     text(x + 49.5, 10.5, 'patched\nA run', fontsize=8, color=HL, ha='left')
     text(x + 2, 3.4, f'IIA = share of pairs where the patched A run now picks {b_ans} (B\'s answer).  '
-         'Ceiling: full swap (run all of B).', ha='left', fontsize=7.8, color=INK)
+         '', ha='left', fontsize=7.8, color=INK)
 
 intervention(3, 'Key pair', 'B differs in KEY only',
              [('C', 'I'), ('F', 'IV'), ('G', 'V')], 'C',
