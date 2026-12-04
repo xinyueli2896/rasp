@@ -122,7 +122,7 @@ behaviour(44, 'After tonic chord  (context ends on I), e.g.  G C C → ?   (answ
            ('⋮', None, '', None), ('F', 'IV', '0.28', 'ans'), ('G', 'V', '0.19', 'src'),
            ('⋮', None, '', None)],
           ['The model must understand the', 'PHASE, not just recall which bar', 'follows the previous one:',
-           'C can go to either C or F.', '(probabilities illustrative)'])
+           'C can go to either C or F.'])
 sep(37)
 
 # ---------------- c: intervention ----------------
