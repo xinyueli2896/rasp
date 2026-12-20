@@ -1,5 +1,6 @@
 """
-A compiled rule model that holds TWO progressions, built like v6's.
+A compiled rule model that holds TWO progressions, built like v6's, with no
+rule input: at bar 1 it predicts IV and ii at 50 / 50.
 
 v6 (models/rasp_compiled_chord_rule.py) compiles one cadence:
 
@@ -11,7 +12,7 @@ The rule is factored into a progression over Roman numerals and its
 realization in the tonic's key:
 
     tonic      = Aggregate(Select(is_first, is_first, ==), tokens)      head
-    rule       = Aggregate(Select(is_first, is_first, ==), rule_tokens) head
+    rule       = the prior over progressions, a constant: 1/R each      embedding
     numeral    = SequenceMap(lambda r, p: PROG[r][p], rule, phase_next) MLP 1
     chord_next = SequenceMap(lambda c, n: REAL[c][n], tonic, numeral)   MLP 2
 
@@ -24,28 +25,33 @@ realization in the tonic's key:
                                          way every v6 bar's quality is read
     REAL[c][V]  = root+7, major          harmonic minor (natural: c's quality)
 
-With rule 0 the program computes exactly v6's CADENCE, so chord_next for rule
-0 equals RaspCompiledChordRule's on every input (tested). The two rules agree
-on bars 0, 2 and 3 and differ only on bar 1, IV against ii.
+The two progressions agree on bars 0, 2 and 3 and differ only on bar 1, IV
+against ii. With rule_weights=(1, 0) the program computes exactly v6's
+CADENCE, so its chord_next equals RaspCompiledChordRule's on every input
+(tested).
 
 Where the rule comes from
 -------------------------
-The tonic is read off the music, as in v6. The rule cannot be: the two
-progressions start on the same chord, so nothing in the prompt says which one
-the song follows until bar 1 has been played, and bar 1 is the bar where they
-differ. So the rule id is a second categorical input, a control token that
-the stream carries from the first slot on, like a key signature. The same
-Select that retrieves the tonic retrieves it. Tracr compiles each Aggregate
-to its own head; both heads here have the same query/key pattern, so they are
-written as one head whose value/output maps copy both blocks (identical
-arithmetic). Changing the rule token at inference swaps the progression
-without touching any weight, which is the paper's C4 rule swap.
+Nowhere: the model takes only the chord stream, exactly v6's input. The rule
+block holds a fixed prior over the progressions (uniform by default, i.e.
+0.5 / 0.5), written into every position like the positional subspaces. MLP 1's
+pair neurons are ReLU(rule_r + phase_p - 1), so each fires at the rule's
+weight and the numeral block holds the mixture: 1.0 on I or V where the two
+progressions agree, 0.5 IV + 0.5 ii at bar 1. MLP 2's neurons are
+ReLU(tonic_c + numeral_n - 1), so the mixture passes through: at bar 1 the
+output is 0.5 on the IV chord and 0.5 on the ii chord, and 1.0 on the agreed
+chord elsewhere. Which of the two a song plays is left to the base model.
+
+The output equals the average of two single-progression Tracr programs (each
+v6's program with its own cadence table); models/tracr_check_progression_rule.py
+compiles both with tracr and checks that. A rule weight other than uniform
+(rule_weights) gives the corresponding weighted mixture.
 
 What the adapter reads is unchanged: the default view is chord_next, 24 wide,
 at the same residual dims as v6, so CPYinyangCrossAttention is built the same
 way and the adapter interface (cross attention into rule_hidden) is the same.
 
-Residual stream (R = number of rules, 2 by default), d = 81 + 2R + 4 = 89:
+Residual stream (R = number of rules, 2 by default), d = 81 + R + 4 = 87:
 
     dims  0-23 : tokens      one-hot observed chord at t        (v6)
     dims 24-47 : tonic       written by the head                (v6)
@@ -53,9 +59,8 @@ Residual stream (R = number of rules, 2 by default), d = 81 + 2R + 4 = 89:
     dims 52-55 : phase_next  positional                         (v6)
     dims 56-79 : chord_next  written by MLP 2 -- the output     (v6)
     dim  80    : is_first                                       (v6)
-    dims 81-82 : rule_tokens one-hot rule id carried by the stream
-    dims 83-84 : rule        written by the head
-    dims 85-88 : numeral     written by MLP 1: I, ii, IV, V
+    dims 81-82 : rule        the constant prior over progressions
+    dims 83-86 : numeral     written by MLP 1: I, ii, IV, V
 
 MLP 1 has R x 4 = 8 pair neurons, MLP 2 has 24 x 4 = 96, each reading one dim
 from each of its two inputs with bias -1, as in v6's SequenceMap.
@@ -63,9 +68,8 @@ from each of its two inputs with bias -1, as in v6's SequenceMap.
 Views handed to the adapter:
     chord_next      24  the answer (v6's view; the default)
     key_numeral     28  tonic + numeral: the adapter does the realization
-    key_rule_phase  30  tonic + rule + phase_next: the adapter does both maps
     computed        62  everything the network computed
-    full            88  the whole stream minus is_first
+    full            86  the whole stream minus is_first
 
 No trainable parameters; every weight is a non-persistent buffer.
 """
@@ -99,11 +103,9 @@ DEFAULT_RULES = ('I-IV-V-I', 'I-ii-V-I')
 
 
 def layout(n_rules: int) -> dict[str, int]:
-    rtok = FIRST_BASE + 1
-    rule = rtok + n_rules
+    rule = FIRST_BASE + 1
     num = rule + n_rules
-    return {'RTOK_BASE': rtok, 'RULE_BASE': rule, 'NUM_BASE': num,
-            'D_MODEL': num + N_NUMERALS}
+    return {'RULE_BASE': rule, 'NUM_BASE': num, 'D_MODEL': num + N_NUMERALS}
 
 
 def build_views(n_rules: int) -> dict[str, list[tuple[int, int]]]:
@@ -112,14 +114,12 @@ def build_views(n_rules: int) -> dict[str, list[tuple[int, int]]]:
     return {
         'chord_next':     [(CHORD_BASE, N_CHORDS)],
         'key_numeral':    [(KEY_BASE, N_CHORDS), (L['NUM_BASE'], N_NUMERALS)],
-        'key_rule_phase': [(KEY_BASE, N_CHORDS), (L['RULE_BASE'], R),
-                           (PHN_BASE, N_POS)],
         'computed':       [(KEY_BASE, N_CHORDS), (PH_BASE, N_POS),
                            (PHN_BASE, N_POS), (CHORD_BASE, N_CHORDS),
                            (L['RULE_BASE'], R), (L['NUM_BASE'], N_NUMERALS)],
         'full':           [(TOK_BASE, N_CHORDS), (KEY_BASE, N_CHORDS),
                            (PH_BASE, N_POS), (PHN_BASE, N_POS),
-                           (CHORD_BASE, N_CHORDS), (L['RTOK_BASE'], R),
+                           (CHORD_BASE, N_CHORDS),
                            (L['RULE_BASE'], R), (L['NUM_BASE'], N_NUMERALS)],
     }
 
@@ -154,7 +154,7 @@ def build_cadences(rules=DEFAULT_RULES, minor_pattern: str = 'harmonic') -> torc
 
 
 class RaspCompiledProgressionRule(nn.Module):
-    """Two heads (one Select) and two MLPs: R progressions, compiled."""
+    """One head and two MLPs: R progressions mixed under a fixed prior."""
 
     def __init__(
         self,
@@ -167,9 +167,10 @@ class RaspCompiledProgressionRule(nn.Module):
         view:               str   = 'chord_next',
         key_select:         str   = 'first',
         minor_pattern:      str   = 'harmonic',
+        rule_weights:       tuple[float, ...] | None = None,
     ):
-        """Arguments are RaspCompiledChordRule's, plus the progressions the
-        rule id selects between, in rule-id order."""
+        """Arguments are RaspCompiledChordRule's, plus the progressions and
+        the prior over them (uniform when None)."""
         for r in rules:
             if r not in PROGRESSIONS:
                 raise ValueError(f'unknown progression {r!r}; known: {sorted(PROGRESSIONS)}')
@@ -181,8 +182,13 @@ class RaspCompiledProgressionRule(nn.Module):
         self.rules = tuple(rules)
         self.n_rules = R = len(rules)
         L = layout(R)
-        self.RTOK_BASE, self.RULE_BASE, self.NUM_BASE = (
-            L['RTOK_BASE'], L['RULE_BASE'], L['NUM_BASE'])
+        self.RULE_BASE, self.NUM_BASE = L['RULE_BASE'], L['NUM_BASE']
+        if rule_weights is None:
+            rule_weights = (1.0 / R,) * R
+        if len(rule_weights) != R or abs(sum(rule_weights) - 1) > 1e-6 \
+                or min(rule_weights) < 0:
+            raise ValueError(f'rule_weights must be {R} non-negative numbers summing to 1')
+        self.rule_weights = tuple(float(w) for w in rule_weights)
         self.views = build_views(R)
         if view not in self.views:
             raise ValueError(f'view must be one of {sorted(self.views)}, got {view!r}')
@@ -207,10 +213,10 @@ class RaspCompiledProgressionRule(nn.Module):
 
         W_E = torch.zeros(V, d)
         W_E[:, TOK_BASE:TOK_BASE + V] = torch.eye(V)
-        W_R = torch.zeros(R, d)
-        W_R[:, self.RTOK_BASE:self.RTOK_BASE + R] = torch.eye(R)
+        rule_prior = torch.zeros(d)
+        rule_prior[self.RULE_BASE:self.RULE_BASE + R] = torch.tensor(self.rule_weights)
         self.register_buffer('W_E', W_E, persistent=False)
-        self.register_buffer('W_R', W_R, persistent=False)
+        self.register_buffer('rule_prior', rule_prior, persistent=False)
 
         W_phase = torch.zeros(N_POS, d)
         W_phase_next = torch.zeros(N_POS, d)
@@ -220,7 +226,7 @@ class RaspCompiledProgressionRule(nn.Module):
         self.register_buffer('W_phase', W_phase, persistent=False)
         self.register_buffer('W_phase_next', W_phase_next, persistent=False)
 
-        # --- attention: one Select, Aggregate(tokens) and Aggregate(rule) ---
+        # --- attention: Select(...), Aggregate(tokens) -> tonic ------------
         W_Q = torch.zeros(d, d)
         W_K = torch.zeros(d, d)
         if key_select == 'phase0':
@@ -239,9 +245,6 @@ class RaspCompiledProgressionRule(nn.Module):
         for i in range(V):
             W_V[KEY_BASE + i, TOK_BASE + i] = 1.0
             W_O[KEY_BASE + i, KEY_BASE + i] = 1.0
-        for r in range(R):
-            W_V[self.RULE_BASE + r, self.RTOK_BASE + r] = 1.0
-            W_O[self.RULE_BASE + r, self.RULE_BASE + r] = 1.0
         self.register_buffer('W_V', W_V, persistent=False)
         self.register_buffer('W_O', W_O, persistent=False)
 
@@ -291,27 +294,16 @@ class RaspCompiledProgressionRule(nn.Module):
             m[self.first_index, FIRST_BASE] = 1.0
         return m
 
-    def rule_stream(self, rule_id: torch.Tensor | None, B: int, T: int, device) -> torch.Tensor:
-        """(B, T, d) the rule tokens: one-hot rule id from the first slot on.
+    def rule_stream(self, B: int, T: int, device) -> torch.Tensor:
+        """(1, T, d) the rule prior, from the first slot on (none before)."""
+        out = self.rule_prior.to(device).expand(T, -1).clone()
+        out[:max(0, self.first_index)] = 0.0
+        return out.unsqueeze(0)
 
-        rule_id is (B,) one rule per song, or (B, T) per position (only the
-        slot(s) the Select reads matter). None means rule 0, i.e. v6."""
-        if rule_id is None:
-            rule_id = torch.zeros(B, dtype=torch.long, device=device)
-        rule_id = rule_id.to(device).long()
-        if rule_id.dim() == 1:
-            rule_id = rule_id[:, None].expand(B, T)
-        out = self.W_R[rule_id]                                    # (B, T, d)
-        start = max(0, self.first_index)
-        if start > 0:
-            out = out.clone()
-            out[:, :start] = 0.0          # no song before the first slot
-        return out
-
-    def embed(self, idx: torch.Tensor, rule_id: torch.Tensor | None = None) -> torch.Tensor:
+    def embed(self, idx: torch.Tensor) -> torch.Tensor:
         B, T, dev = idx.shape[0], idx.shape[1], idx.device
         return (self.W_E[idx]
-                + self.rule_stream(rule_id, B, T, dev)
+                + self.rule_stream(B, T, dev)
                 + self.W_phase[self.phase_at(T, dev, self.input_shift)].unsqueeze(0)
                 + self.W_phase_next[
                       self.phase_at(T, dev, self.input_shift + self.shift)].unsqueeze(0)
@@ -336,10 +328,9 @@ class RaspCompiledProgressionRule(nn.Module):
     def run(self, x: torch.Tensor) -> torch.Tensor:
         return self.mlp_real(self.mlp_prog(self.attention(x)))
 
-    def forward(self, idx: torch.Tensor, rule_id: torch.Tensor | None = None,
-                return_hidden: bool = False):
-        """idx: (B, T) observed chords 0..23, rule_id: (B,) -> chord_next logits."""
-        h = self.run(self.embed(idx.long(), rule_id))
+    def forward(self, idx: torch.Tensor, return_hidden: bool = False):
+        """idx: (B, T) observed chords 0..23 -> chord_next (B, T, 24)."""
+        h = self.run(self.embed(idx.long()))
         logits = h[:, :, CHORD_BASE:CHORD_BASE + N_CHORDS]
         return (logits, h) if return_hidden else logits
 
@@ -348,31 +339,29 @@ class RaspCompiledProgressionRule(nn.Module):
                 else torch.tensor(self.view_dims(view), device=h.device))
         return h.index_select(-1, dims.to(h.device))
 
-    def rule_hidden(self, idx: torch.Tensor, rule_id: torch.Tensor | None = None,
-                    view: str | None = None) -> torch.Tensor:
+    def rule_hidden(self, idx: torch.Tensor, view: str | None = None) -> torch.Tensor:
         """(B, T, rule_d_model): the subspaces handed to the adapter."""
-        _, h = self(idx, rule_id, return_hidden=True)
+        _, h = self(idx, return_hidden=True)
         return self._select(h, view)
 
-    def implied_stream(self, chord_0: torch.Tensor, rule_id: torch.Tensor,
-                       T: int, device) -> torch.Tensor:
-        """(B, T) the chord stream rule `rule_id` implies for tonic chord_0."""
+    def implied_stream(self, chord_0: torch.Tensor, T: int, device,
+                       rule_id: torch.Tensor | None = None) -> torch.Tensor:
+        """(B, T) a chord stream that follows progression rule_id (default 0)
+        for tonic chord_0. Only the tonic is read from it: the rule model's
+        output does not depend on which progression the stream plays."""
+        if rule_id is None:
+            rule_id = torch.zeros_like(chord_0)
         ph = self.phase_at(T, device, self.input_shift)
         cad = self.cadences.to(device)[rule_id.to(device).long(),
                                        chord_0.to(device).long()]   # (B, 4)
         return cad[:, ph]
 
     def build_rule_hidden_analytic(self, chord_0: torch.Tensor, T: int,
-                                   device=None, view: str | None = None,
-                                   rule_id: torch.Tensor | None = None) -> torch.Tensor:
-        """rule_hidden for a KNOWN tonic chord and rule, by RUNNING the program
-        on the stream that rule implies (v6's method). Signature is v6's with
-        rule_id appended, so v6 call sites keep working (rule 0)."""
+                                   device=None, view: str | None = None) -> torch.Tensor:
+        """rule_hidden for a KNOWN tonic chord, by RUNNING the program on a
+        stream that starts on it (v6's method and signature)."""
         device = device or chord_0.device
-        if rule_id is None:
-            rule_id = torch.zeros_like(chord_0)
-        idx = self.implied_stream(chord_0, rule_id, T, device)
-        h = self.run(self.embed(idx, rule_id))
+        h = self.run(self.embed(self.implied_stream(chord_0, T, device)))
         if self.input_shift < 0:
             h = h.clone()
             h[:, 0] = 0.0

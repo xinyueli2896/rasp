@@ -1,4 +1,4 @@
-"""Tests for the compiled two-progression rule.
+"""Tests for the compiled two-progression rule (no rule input, 50/50 at bar 1).
 
 Run: python -m models.test_rasp_compiled_progression_rule
 """
@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from models.rasp_compiled_progression_rule import (
     RaspCompiledProgressionRule, NUMERALS, build_cadences,
 )
-from models.rasp_compiled_chord_rule import RaspCompiledChordRule, N_CHORDS, CHORD_BASE
+from models.rasp_compiled_chord_rule import RaspCompiledChordRule, N_CHORDS
 from models.chord_tracr_rule_model import CHORD_NAMES
 
 
@@ -23,86 +23,68 @@ def check(ok, good, msg):
     return ok and good
 
 
+def onehot(idx):
+    return torch.nn.functional.one_hot(idx, N_CHORDS).float()
+
+
 def main():
     ok = True
     torch.manual_seed(0)
     tonics = torch.arange(N_CHORDS)
 
-    # 1. Rule 0 is v6, on observed streams and on the analytic path.
+    # 1. With all weight on I-IV-V-I it is v6, observed and analytic paths.
     for pattern in ('harmonic', 'natural'):
         for ks in ('first', 'phase0'):
             for spc in (1, 16):
                 kw = dict(subbeats_per_chord=spc, shift=1, input_shift=-1,
                           view='chord_next', key_select=ks, minor_pattern=pattern)
-                m, ref = RaspCompiledProgressionRule(**kw), RaspCompiledChordRule(**kw)
+                m = RaspCompiledProgressionRule(rule_weights=(1.0, 0.0), **kw)
+                ref = RaspCompiledChordRule(**kw)
                 T = 8 * spc
-                a = m.build_rule_hidden_analytic(tonics, T)
-                b = ref.build_rule_hidden_analytic(tonics, T)
                 obs = torch.randint(0, N_CHORDS, (16, T))
-                c = m.rule_hidden(obs, torch.zeros(16, dtype=torch.long))
-                d = ref.rule_hidden(obs)
-                err = max(float((a - b).abs().max()), float((c - d).abs().max()))
-                ok = check(ok, err < 1e-4,
-                           f'{pattern:<8} {ks:<6} spc={spc:<2} rule 0 == v6, max |diff| {err:.1e}')
+                err = max(float((m.build_rule_hidden_analytic(tonics, T)
+                                 - ref.build_rule_hidden_analytic(tonics, T)).abs().max()),
+                          float((m.rule_hidden(obs) - ref.rule_hidden(obs)).abs().max()))
+                ok = check(ok, err < 1e-4, f'{pattern:<8} {ks:<6} spc={spc:<2} '
+                                           f'weights (1,0) == v6, max |diff| {err:.1e}')
 
-    # 2. Every rule's chord_next is its cadence, for every tonic, both modes.
+    # 2. Default (0.5, 0.5): output is the average of the two cadences.
+    cad = build_cadences()
     for ks in ('first', 'phase0'):
         for spc in (1, 16):
             m = RaspCompiledProgressionRule(subbeats_per_chord=spc, shift=1,
                                             input_shift=-1, key_select=ks)
             T = 8 * spc
-            ph_next = m.phase_at(T, 'cpu', m.input_shift + m.shift)
-            for r in range(m.n_rules):
-                rid = torch.full((N_CHORDS,), r)
-                rh = m.build_rule_hidden_analytic(tonics, T, rule_id=rid)
-                want = m.cadences[r][tonics][:, ph_next]                # (24, T)
-                got = rh.argmax(-1)
-                peak = rh.max(-1).values
-                good = bool((got[:, 1:] == want[:, 1:]).all()
-                            and ((peak[:, 1:] - 1).abs() < 1e-3).all())
-                ok = check(ok, good, f'{ks:<6} spc={spc:<2} rule {r} ({m.rules[r]}) '
-                                     'chord_next is the cadence, one-hot')
+            ph = m.phase_at(T, 'cpu', m.input_shift + m.shift)
+            want = 0.5 * (onehot(cad[0][tonics][:, ph]) + onehot(cad[1][tonics][:, ph]))
+            for name, stream_rule in (('I-IV-V-I', 0), ('I-ii-V-I', 1)):
+                obs = m.implied_stream(tonics, T, 'cpu', torch.full((24,), stream_rule))
+                obs_s = torch.zeros_like(obs)
+                obs_s[:, 1:] = obs[:, :-1]
+                got = m.rule_hidden(obs_s)
+                err = float((got[:, 1:] - want[:, 1:]).abs().max())
+                ok = check(ok, err < 1e-3, f'{ks:<6} spc={spc:<2} stream plays {name}: '
+                                           f'output = 0.5 IV + 0.5 ii mix, |diff| {err:.1e}')
 
-    # 3. The cadences, spelled out.
-    cad = build_cadences()
-    spell = lambda r, c: ' '.join(CHORD_NAMES[int(x)] for x in cad[r, c])
-    for r, c, want in [(0, 0, 'C F G C'), (1, 0, 'C Dm G C'),
-                       (0, 21, 'Am Dm E Am'), (1, 21, 'Am Bm E Am'),
-                       (1, 6, 'F# G#m C# F#')]:
-        ok = check(ok, spell(r, c) == want, f'rule {r} on {CHORD_NAMES[c]}: {spell(r, c)}')
+    # 3. Spelled out for C major and A minor, one position per bar.
+    m = RaspCompiledProgressionRule(subbeats_per_chord=1, shift=1, input_shift=0)
+    for tonic in (0, 21):
+        out = m(torch.tensor([[tonic]]))[0, 0]
+        dist = {CHORD_NAMES[i]: round(float(v), 3) for i, v in enumerate(out) if v > 1e-6}
+        want = {'C': {'F': 0.5, 'Dm': 0.5}, 'Am': {'Dm': 0.5, 'Bm': 0.5}}[CHORD_NAMES[tonic]]
+        ok = check(ok, dist == want, f'start {CHORD_NAMES[tonic]}: next = {dist}')
+    out = m(torch.tensor([[0, 5, 0]]))[0, 1]     # after bar 1, predicting bar 2
+    ok = check(ok, int(out.argmax()) == 7 and abs(float(out.max()) - 1) < 1e-3,
+               'bar 2 after C: G at 1.0')
 
-    # 4. Swapping the rule token changes only the bar-1 predictions.
-    m = RaspCompiledProgressionRule(subbeats_per_chord=16, shift=1, input_shift=-1)
-    T = 128
-    a = m.build_rule_hidden_analytic(tonics, T, rule_id=torch.zeros(24, dtype=torch.long))
-    b = m.build_rule_hidden_analytic(tonics, T, rule_id=torch.ones(24, dtype=torch.long))
-    diff = (a - b).abs().amax(dim=(0, 2)) > 1e-4
-    ph_next = m.phase_at(T, 'cpu', m.input_shift + m.shift)
-    expect = ph_next == 1
-    expect[0] = False
-    ok = check(ok, bool((diff == expect).all()),
-               f'rule swap moves {int(diff.sum())}/{T} positions, all of them bar 1')
-
-    # On the OBSERVED path the swap works through the rule token alone: same
-    # chords in, only the rule id changed.
-    obs = m.implied_stream(tonics, torch.zeros(24, dtype=torch.long), T, 'cpu')
-    obs_s = torch.zeros_like(obs)
-    obs_s[:, 1:] = obs[:, :-1]
-    h1 = m.rule_hidden(obs_s, torch.ones(24, dtype=torch.long))
-    want = m.cadences[1][tonics][:, ph_next]
-    ok = check(ok, bool((h1.argmax(-1)[:, 1:] == want[:, 1:]).all()),
-               'observed I-IV-V-I stream + rule token 1 -> predicts I-ii-V-I')
-
-    # 5. Numeral view and interface.
+    # 4. Numeral view and interface.
     mv = RaspCompiledProgressionRule(view='key_numeral', subbeats_per_chord=1,
-                                     shift=1, input_shift=-1)
-    rh = mv.build_rule_hidden_analytic(torch.tensor([0]), 8,
-                                       rule_id=torch.tensor([1]))
-    nums = ''.join(NUMERALS[int(i)] + ' ' for i in rh[0, 1:, N_CHORDS:].argmax(-1))
-    ok = check(ok, nums.split() == ['ii', 'V', 'I', 'I', 'ii', 'V', 'I'],
-               f'numeral view, rule 1: {nums.strip()}')
+                                     shift=1, input_shift=0)
+    num = mv(torch.tensor([[0]]), return_hidden=True)[1][0, 0, mv.NUM_BASE:mv.NUM_BASE + 4]
+    ok = check(ok, {NUMERALS[i]: round(float(v), 3) for i, v in enumerate(num) if v > 0}
+               == {'ii': 0.5, 'IV': 0.5}, 'numeral block at bar 1: ii 0.5, IV 0.5')
     widths = {v: RaspCompiledProgressionRule(view=v).rule_d_model for v in m.views}
-    ok = check(ok, widths['chord_next'] == 24 and m.d_model == 89
+    ok = check(ok, widths['chord_next'] == 24 and m.d_model == 87
                and sum(p.numel() for p in m.parameters()) == 0,
                f'd_model {m.d_model}, view widths {widths}, zero parameters')
     print('ALL OK' if ok else 'FAILURES')
