@@ -44,7 +44,7 @@ def reference_stream(m, obs):
                     break
                 played.append(int(obs[b, db - m.input_shift]))
             out[b, t] = reference_next(tonic, played, tbar, m.prog, m.real,
-                                       m.rule_weights)
+                                       m.rule_weights, m.match)
     return out
 
 
@@ -55,10 +55,10 @@ def main():
 
     # 1. The compiled network equals the plain-Python rule, on streams that
     #    follow a progression, on streams that switch every cycle, and on noise.
-    for ks in ('first', 'phase0'):
+    for ks, match in (('first', 'chord'), ('phase0', 'chord'), ('first', 'root')):
         for spc, ish in ((1, 0), (1, -1), (16, -1)):
             m = RaspCompiledRuleSet(subbeats_per_chord=spc, shift=1, input_shift=ish,
-                                    key_select=ks)
+                                    key_select=ks, match=match)
             T = 12 * spc
             R = m.n_rules
             rid = torch.randint(0, R, (N_CHORDS,))
@@ -77,7 +77,7 @@ def main():
                 got, want = m(s), reference_stream(m, s)
                 lo = max(0, m.first_index)
                 err = float((got[:, lo:] - want[:, lo:]).abs().max())
-                ok = check(ok, err < 1e-3, f'{ks:<6} spc={spc:<2} shift_in={ish:<2} '
+                ok = check(ok, err < 1e-3, f'{ks:<6} {match:<5} spc={spc:<2} shift_in={ish:<2} '
                                            f'stream {name:<11}: network == rule, |diff| {err:.1e}')
 
     # 2. Spelled out, C major, one position per bar.
@@ -108,6 +108,12 @@ def main():
         err = float((a(obs)[:, 1:] - b(obs)[:, 1:]).abs().max())
         ok = check(ok, err < 1e-3, f'two rules, shift_in={ish}: equals the per-bar '
                                    f'mixture model, |diff| {err:.1e}')
+
+    # 'root' matching ignores the third: C then Fm still means I-IV-V-I.
+    mr = RaspCompiledRuleSet(subbeats_per_chord=1, shift=1, input_shift=0, match='root')
+    out = mr(torch.tensor([[0, 5 + 12]]))[0, -1]
+    ok = check(ok, int(out.argmax()) == 7 and abs(float(out.max()) - 1) < 1e-3,
+               "match='root': C Fm -> G 1.0 (the rule is read from roots)")
 
     widths = {v: RaspCompiledRuleSet(view=v).rule_d_model for v in m.views}
     ok = check(ok, widths['chord_next'] == 24 and sum(p.numel() for p in m.parameters()) == 0,

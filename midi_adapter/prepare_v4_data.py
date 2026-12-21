@@ -273,7 +273,7 @@ def bar_roots_from_bass(midi, ins, n_sub: int, *, bar_subbeats: int,
 def scan_file(src, upstream: str, *, beat_div: int, bar_subbeats: int,
               max_polyphony: int, tracks: str, min_bars: int,
               cover_min: float, require_mono: bool, quant_filter: bool,
-              chord_frac: float = CHORD_FRAC):
+              chord_frac: float = CHORD_FRAC, rule: str = 'v4'):
     """Find every rule-following span in one file and cut the CP tensors.
 
     `src` is (name, blob). A blob of None means read `name` off the disk;
@@ -311,7 +311,13 @@ def scan_file(src, upstream: str, *, beat_div: int, bar_subbeats: int,
     roots, starts, why = bar_roots_from_bass(
         midi, ins, n_sub, bar_subbeats=bar_subbeats,
         cover_min=cover_min, require_mono=require_mono)
-    spans = rule_spans(roots, min_bars)
+    if rule == 'v7':
+        # v7: every 4-bar cycle plays the roots of I-IV-V-I, I-ii-V-I or
+        # I-vi-ii-V, chosen per cycle (midi_adapter/v7_rules.py).
+        from midi_adapter.v7_rules import rule_spans_v7
+        spans = rule_spans_v7(roots, min_bars)
+    else:
+        spans = rule_spans(roots, min_bars)
     if not spans:
         return {'reject': 'no_rule_span', 'why': dict(why)}
 
@@ -489,7 +495,24 @@ def iter_batches(args, skip: set[str], batch: int):
             yield [(p, None) for p in todo[i:i + batch]], len(todo), i
 
 
-def check_invariants(songs: list[dict], bar_subbeats: int, max_polyphony: int):
+def roots_follow_rule(key: int, roots: list[int], rule: str) -> list[bool]:
+    """Per bar: does its root fit the rule? v4 checks each bar against
+    OFFSETS; v7 checks each whole cycle against the three progressions."""
+    if rule != 'v7':
+        return [r % 12 == (key + OFFSETS[b % 4]) % 12 for b, r in enumerate(roots)]
+    from midi_adapter.v7_rules import V7Rules
+    v7 = V7Rules()
+    out = []
+    for c in range(0, len(roots), CYCLE_BARS):
+        cyc = roots[c:c + CYCLE_BARS]
+        good = (len(cyc) == CYCLE_BARS and all(r is not None for r in cyc)
+                and v7.cycle_matches_roots([(r - key) % 12 for r in cyc]))
+        out += [good] * len(cyc)
+    return out
+
+
+def check_invariants(songs: list[dict], bar_subbeats: int, max_polyphony: int,
+                     rule: str = 'v4'):
     """Verify the three things the adapter silently depends on.
 
     All three must read 1.000. They are cheap to check here and expensive to
@@ -504,13 +527,15 @@ def check_invariants(songs: list[dict], bar_subbeats: int, max_polyphony: int):
         if int(d[0, 0, 1]) % 128 % 12 == s['key']:
             key_ok += 1
         # 2. every bar downbeat states its rule root
+        roots = []
         for b in range(len(d) // bar_subbeats):
             step = d[b * bar_subbeats]
             live = [int(p) for g, p in zip(step[:, 0].tolist(), step[:, 1].tolist())
                     if p != 255 and g != 254]
-            bar_n += 1
-            if live and min(live) % 12 == (s['key'] + OFFSETS[b % 4]) % 12:
-                bar_ok += 1
+            roots.append(min(live) % 12 if live else None)
+        fit = roots_follow_rule(s['key'], [r if r is not None else -1 for r in roots], rule)
+        bar_n += len(roots)
+        bar_ok += sum(f and r is not None for f, r in zip(fit, roots))
         # 3. a whole number of cycles, so every sampled window starts on a I
         if len(s['data']) % (bar_subbeats * CYCLE_BARS) == 0:
             cycle_ok += 1
@@ -525,7 +550,8 @@ def check_invariants(songs: list[dict], bar_subbeats: int, max_polyphony: int):
     return key_ok == len(songs) and bar_ok == bar_n and cycle_ok == len(songs)
 
 
-def check_slot0(songs: list[dict], bar_subbeats: int, max_polyphony: int):
+def check_slot0(songs: list[dict], bar_subbeats: int, max_polyphony: int,
+                rule: str = 'v4'):
     """v5: slot 0 of every downbeat is the rule root, and it is a bass note.
 
     With several tracks, check_invariants' second line reads the LOWEST note
@@ -535,12 +561,12 @@ def check_slot0(songs: list[dict], bar_subbeats: int, max_polyphony: int):
     ok = n = 0
     for s in songs:
         d = s['data'].view(-1, max_polyphony, 4)
-        for b in range(len(d) // bar_subbeats):
-            step = d[b * bar_subbeats]
+        steps = [d[b * bar_subbeats] for b in range(len(d) // bar_subbeats)]
+        fit = roots_follow_rule(s['key'], [int(st[0, 1]) % 12 for st in steps], rule)
+        for st, f in zip(steps, fit):
             n += 1
-            if (int(step[0, 1]) != 255 and int(step[0, 0]) < 127
-                    and int(step[0, 1]) % 12 == (s['key'] + OFFSETS[b % 4]) % 12
-                    and int(step[0, 1]) <= 60):
+            if (int(st[0, 1]) != 255 and int(st[0, 0]) < 127 and f
+                    and int(st[0, 1]) <= 60):
                 ok += 1
     print(f'  downbeat slot 0 is the bass root : {ok / max(n, 1):.3f}  ({ok}/{n} bars)')
     return ok == n
@@ -643,6 +669,11 @@ def main():
                    help="write upstream's per-song pitch_shift_range instead "
                         'of [0, 0]. Training then transposes windows, which '
                         'moves them between key splits')
+    p.add_argument('--rule', default='v4', choices=['v4', 'v7'],
+                   help='which spans to keep. v4: every bar follows I-IV-V-I '
+                        '(OFFSETS). v7: every 4-bar cycle has the roots of '
+                        'I-IV-V-I, I-ii-V-I or I-vi-ii-V, chosen per cycle. '
+                        'Use a separate --stage_dir per rule.')
     p.add_argument('--max_files', type=int, default=0)
     p.add_argument('--jobs', type=int, default=1,
                    help='joblib workers; -1 for every core')
@@ -667,16 +698,26 @@ def main():
                   min_bars=args.min_bars, cover_min=args.cover_min,
                   require_mono=not args.allow_poly_bass,
                   quant_filter=not args.no_quant_filter,
-                  chord_frac=args.chord_frac)
+                  chord_frac=args.chord_frac, rule=args.rule)
 
     songs: list[dict] = []
     rejects = collections.Counter()
     bar_why = collections.Counter()
     scanned = 0
 
+    if stage and os.path.isdir(stage):
+        # A stage holds only the spans ITS rule kept, so reusing one under the
+        # other rule would silently give the wrong dataset.
+        mark = os.path.join(stage, 'rule.txt')
+        have = open(mark).read().strip() if os.path.exists(mark) else 'v4'
+        if have != args.rule:
+            sys.exit(f'{stage} was scanned with --rule {have}, not {args.rule}; '
+                     f'use another --stage_dir')
     if args.midi_dir or args.midi_zip:
         if stage:
             os.makedirs(stage, exist_ok=True)
+            with open(os.path.join(stage, 'rule.txt'), 'w') as f:
+                f.write(args.rule + '\n')
         skip = stage_done(stage) if stage else set()
         if skip:
             print(f'resuming: {len(skip)} files already scanned')
@@ -780,7 +821,7 @@ def main():
               'augmentation, so it is in distribution, but say so in the table)')
 
     all_songs = [s for k in range(12) for s in by_key[k]]
-    ok = check_invariants(all_songs, bar_subbeats, args.max_polyphony)
+    ok = check_invariants(all_songs, bar_subbeats, args.max_polyphony, args.rule)
     if args.tracks == 'chordal':
         # The second line above reads the LOWEST note of the downbeat, and a
         # chord voicing can sit under the bass. What the rule model and the
@@ -788,7 +829,7 @@ def main():
         # whole-cycle lines must still hold.
         print('  (chordal: the lowest-note line above is informational; '
               'slot 0 is what is read)')
-        slot0 = check_slot0(all_songs, bar_subbeats, args.max_polyphony)
+        slot0 = check_slot0(all_songs, bar_subbeats, args.max_polyphony, args.rule)
         cycles = all(len(s['data']) % (bar_subbeats * CYCLE_BARS) == 0 for s in all_songs)
         keys = all(int(s['data'].view(-1, args.max_polyphony, 4)[0, 0, 1]) % 128 % 12
                    == s['key'] for s in all_songs)
@@ -823,7 +864,7 @@ def main():
                                     args.pitch_shift_from_data)
 
     manifest = {
-        'offsets': OFFSETS, 'beat_div': args.beat_div,
+        'offsets': OFFSETS, 'rule': args.rule, 'beat_div': args.beat_div,
         'bar_subbeats': bar_subbeats, 'cycle_subbeats': bar_subbeats * CYCLE_BARS,
         'max_polyphony': args.max_polyphony, 'tracks': args.tracks,
         'min_bars': args.min_bars, 'balance_keys': args.balance_keys,

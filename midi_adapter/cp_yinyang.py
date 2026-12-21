@@ -49,6 +49,7 @@ from models.chord_tracr_rule_model import ChordTracrRuleModel, chord_index
 from midi_adapter.generate_synthetic_bass import DURATION_TEMPLATES
 from models.rasp_compiled_rule     import RaspCompiledRule
 from models.rasp_compiled_chord_rule import RaspCompiledChordRule
+from models.rasp_compiled_rule_set import RaspCompiledRuleSet
 from models.ar_state_encoder       import ARStateRuleEncoder
 
 
@@ -369,6 +370,23 @@ class CPYinyangTransformer(nn.Module):
                       else rule_view),
                 key_select=rule_key_select,
                 minor_pattern=chord_minor_pattern)
+        elif rule_mode == 'ruleset_compiled':
+            # v7: the compiled rule SET (models/rasp_compiled_rule_set.py):
+            # I-IV-V-I, I-ii-V-I, I-vi-ii-V, chosen anew each 4-bar cycle.
+            # Same input and alignment as chord_compiled -- the observed
+            # chord stream shifted by one -- but the output now depends on
+            # the bars already played in the cycle (the progressions they
+            # rule out), not on the tonic alone. Played bars are matched by
+            # ROOT, which tells the three apart and does not depend on
+            # reading a third from a bar that is still being generated.
+            self.rule_model = RaspCompiledRuleSet(
+                subbeats_per_chord=rule_subbeats_per_chord,
+                shift=1, input_shift=-1,
+                view=('chord_next' if rule_view in ('root_next', 'chord_next')
+                      else rule_view),
+                key_select=rule_key_select,
+                minor_pattern=chord_minor_pattern,
+                match='root', max_seq_len=4096)
         elif rule_mode.startswith('chord'):
             # v6: the rule is a cadence over the 24 triads, not a sequence of
             # roots. The adapter holds the rule model and reads its residual
@@ -602,7 +620,7 @@ class CPYinyangTransformer(nn.Module):
         Rule model reads key = pc[:, 0] and returns hidden (B, T, 16) where
         hidden[t] encodes the CURRENT pitch class: (key + OFFSETS[t%4]) % 12.
         """
-        if self.rule_mode == 'chord_compiled':
+        if self.rule_mode in ('chord_compiled', 'ruleset_compiled'):
             # v5's path over chords: the compiled program reads the OBSERVED
             # stream, shifted right by one so index t carries beat t-1, and
             # row 0 is zeroed. The token at t is the bass pitch class at t
@@ -632,6 +650,19 @@ class CPYinyangTransformer(nn.Module):
             return rh
         _, h = self.rule_model(pc, return_hidden=True)   # (B, T, 16)
         return h
+
+    def _ruleset_hidden_so_far(self, x_proc: torch.Tensor, T: int) -> torch.Tensor:
+        """(B, T, rule_d_model) for ruleset_compiled from the first n steps.
+
+        The steps are padded to T with pad tokens -- not valid notes, so they
+        change neither a bar's root nor its quality -- and run through the
+        same _rule_hidden the training forward uses. Row t depends only on
+        beats < t, so rows <= n are exact."""
+        B, n, W = x_proc.shape
+        if n < T:
+            pad = x_proc.new_full((B, T - n, W), self.base.tokenizer.pad_token)
+            x_proc = torch.cat([x_proc, pad], dim=1)
+        return self._rule_hidden(x_proc[:, :T])
 
     def _ar_state_rule_hidden(self, h_pre: torch.Tensor) -> torch.Tensor:
         """rule_hidden with no external input to the rule model.
@@ -758,6 +789,10 @@ class CPYinyangTransformer(nn.Module):
             h_enc   = F.pad(h_enc, (0, d - h_enc.shape[-1]))            # (B, max_seq_len, d)
             pos_emb = self.rule_model.W_pos[t_idx % 4]                  # (max_seq_len, d)
             rule_hidden = h_enc + pos_emb.unsqueeze(0)
+        elif self.rule_mode == 'ruleset_compiled':
+            # Depends on what has been generated, so it is rebuilt each step
+            # below from the stream so far (_ruleset_hidden_so_far).
+            rule_hidden = self._ruleset_hidden_so_far(x, max_seq_len)
         elif self.rule_mode.startswith('chord'):
             tonic = self._tonic_chord(x)
             rule_hidden = self.rule_model.build_rule_hidden_analytic(
@@ -778,6 +813,15 @@ class CPYinyangTransformer(nn.Module):
         y = [x[:, i, :] for i in range(seed_len)]
 
         for i in range(seed_len, max_seq_len):
+
+            if self.rule_mode == 'ruleset_compiled' and i > seed_len:
+                # The rule set reads the bars played so far, generated ones
+                # included, exactly as the training forward reads the data:
+                # row t sees beats < t, so rows <= i are final once beats
+                # 0..i-1 exist, and rows > i are masked by the adapter's
+                # causal mask anyway.
+                rule_hidden, rule_key_pos = self._rule_keys(
+                    self._ruleset_hidden_so_far(torch.stack(y, dim=1), max_seq_len))
 
             # RoFormerEncoder does not accumulate KV cache in this transformers version;
             # run full sequence with causal mask each step (O(n^2) but correct).

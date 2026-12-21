@@ -178,7 +178,8 @@ class UnseenAccuracyCallback(L.Callback):
 
     def __init__(self, dataloader: DataLoader, n_batches: int = 5,
                  n_prompt_beats: int = 1, n_gen_beats: int = 23,
-                 beats_per_chord: int = 1, name: str = 'unseen'):
+                 beats_per_chord: int = 1, name: str = 'unseen',
+                 rule_set: bool = False):
         # name='seen' runs the same probe on the TRAINED tonics' val split,
         # which is what checkpoints are selected on under --ckpt_monitor
         # seen_acc, so model selection never looks at the held-out tonics.
@@ -188,6 +189,13 @@ class UnseenAccuracyCallback(L.Callback):
         self.n_prompt_beats = n_prompt_beats
         self.n_gen_beats    = n_gen_beats
         self.beats_per_chord = beats_per_chord
+        # v7 (--rule_mode ruleset_compiled): a bar's root is right if some
+        # progression still possible in its cycle -- given the roots of the
+        # cycle's earlier bars, prompt and generated -- plays it there.
+        self.rule_set = None
+        if rule_set:
+            from midi_adapter.v7_rules import V7Rules
+            self.rule_set = V7Rules()
 
     def on_validation_epoch_end(self, trainer, pl_module):
         if trainer.sanity_checking:
@@ -228,6 +236,15 @@ class UnseenAccuracyCallback(L.Callback):
                 # With one chord per bar only the downbeat is pinned to the
                 # root; the other beats may legitimately be chord tones or rests.
                 bpc = self.beats_per_chord
+                if self.rule_set is not None:
+                    tonic = model._tonic_chord(prompt)
+                    minor = (tonic >= 12).tolist()
+                    rel = {}            # bar -> (B,) root relative to the key, -1 if none
+                    for t in range(0, total_beats, max(bpc, 1)):
+                        y_t = sampled[t]
+                        v = (y_t[:, 0] < 128) & (y_t[:, 1] >= 128)
+                        r = ((y_t[:, 1] % 128) % 12 - key) % 12
+                        rel[t // max(bpc, 1)] = torch.where(v, r, torch.full_like(r, -1)).tolist()
                 for t in range(self.n_prompt_beats, total_beats):
                     if bpc > 1 and t % bpc != 0:
                         continue
@@ -242,8 +259,22 @@ class UnseenAccuracyCallback(L.Callback):
                     prog, pitch_dur = y_t[:, 0], y_t[:, 1]
                     valid       = (prog < 128) & (pitch_dur >= 128)
                     pred_pc     = (pitch_dur % 128) % 12      # (B,)
-                    expected_pc = (key + OFFSETS[(t // bpc) % 4]) % 12
-                    correct    += ((pred_pc == expected_pc) & valid).sum().item()
+                    if self.rule_set is not None:
+                        bar = t // max(bpc, 1)
+                        c0 = bar - bar % 4
+                        hit = []
+                        for b in range(len(pred_pc)):
+                            played = [rel[k][b] for k in range(c0, bar)]
+                            allowed = self.rule_set.allowed_roots(
+                                [p for p in played if p >= 0], bar % 4,
+                                minor[b]) if all(p >= 0 for p in played) else \
+                                self.rule_set.allowed_roots([], bar % 4, minor[b])
+                            hit.append(rel[bar][b] in allowed)
+                        hit = torch.tensor(hit, device=pred_pc.device)
+                        correct += (hit & valid).sum().item()
+                    else:
+                        expected_pc = (key + OFFSETS[(t // bpc) % 4]) % 12
+                        correct    += ((pred_pc == expected_pc) & valid).sum().item()
                     degenerate += (~valid).sum().item()
                     total      += len(pred_pc)
 
@@ -459,7 +490,8 @@ def main(args):
             unseen_loader, n_batches=5,
             n_prompt_beats=args.probe_prompt_beats,
             n_gen_beats=args.probe_gen_beats,
-            beats_per_chord=args.beats_per_chord)
+            beats_per_chord=args.beats_per_chord,
+            rule_set=args.rule_mode == 'ruleset_compiled')
         print(f'Unseen eval data: {args.unseen_data}')
         if args.probe_prompt_beats > args.train_length:
             raise SystemExit(
@@ -492,7 +524,8 @@ def main(args):
             DataLoader(seen_ds, batch_size=None, num_workers=0), n_batches=5,
             n_prompt_beats=args.probe_prompt_beats,
             n_gen_beats=args.probe_gen_beats,
-            beats_per_chord=args.beats_per_chord, name='seen')
+            beats_per_chord=args.beats_per_chord, name='seen',
+            rule_set=args.rule_mode == 'ruleset_compiled')
         print(f'checkpoints selected on seen_acc: {args.train_data} (val split)')
     if monitor == 'val_loss':
         ckpt_mode, ckpt_filename = 'min', run_name + '.{epoch:02d}.{val_loss:.5f}'
@@ -614,7 +647,7 @@ def get_args():
                         'prepare_v6_data selected the dataset with.')
     p.add_argument('--rule_mode', type=str, default='current',
                    choices=['current', 'period4', 'seed_broadcast', 'compiled',
-                            'chord', 'chord_compiled'],
+                            'chord', 'chord_compiled', 'ruleset_compiled'],
                    help='current: analytical 16-dim rule model (existing); '
                         'period4: TRACR attention 28-dim, dims 12-23=next pc; '
                         'seed_broadcast: 28-dim, dims 12-23=seed pc; '
@@ -624,6 +657,9 @@ def get_args():
                         '--rule_view root_next) and takes its tonic chord from '
                         'the prompt bar. Needs a v6 dataset and '
                         '--beats_per_chord 16; '
+                        'ruleset_compiled: v7 -- the compiled rule SET '
+                        '(I-IV-V-I, I-ii-V-I, I-vi-ii-V per 4-bar cycle, '
+                        'models/rasp_compiled_rule_set.py); needs a v7 dataset; '
                         'chord_compiled: v6 built like compiled -- the same '
                         'attention head + MLP SequenceMap, over the 24 triads '
                         '(models/rasp_compiled_chord_rule.py); '

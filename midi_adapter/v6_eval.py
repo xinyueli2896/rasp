@@ -68,6 +68,7 @@ from midi_adapter.evaluate_cp_yinyang import _report_load
 from midi_adapter.generate_v6_patterns import (
     PATTERNS, bass_signatures, pattern_class,
 )
+from midi_adapter.v7_rules import V7Rules
 from models.chord_tracr_rule_model import (
     ChordTracrRuleModel, CHORD_NAMES, N_CHORDS, N_POS, N_ROOTS, chord_index,
     chord_root, chord_is_minor,
@@ -290,6 +291,75 @@ def score(gen: torch.Tensor, tonic: torch.Tensor, rule: ChordTracrRuleModel,
     return out
 
 
+def score_v7(prompt: torch.Tensor, gen: torch.Tensor, tonic: torch.Tensor,
+             rules: V7Rules, n_prompt: int, spc: int) -> dict:
+    """score() for the v7 rule SET: a generated bar is right if it is the
+    chord some progression still alive in its cycle plays there, where alive
+    is decided by the roots of the cycle's earlier bars -- prompt and
+    generated -- exactly as the v7 rule model decides it. Same keys as
+    score(), plus '_cycle_rule': per sample, the progression each fully
+    generated cycle played (index into rules.rules, or -1 for none)."""
+    both = torch.cat([prompt, gen], dim=1)
+    roots, is_min, voiced = read_bar_chords(both, spc)
+    got_all = roots + 12 * is_min.long()
+    B, n_all = roots.shape
+    bar0 = n_prompt // spc
+    n_bars = n_all - bar0
+    out: dict = {}
+    hyps = [('rule', tonic),
+            ('parallel', torch.tensor([parallel_of(int(c)) for c in tonic])),
+            ('relative', torch.tensor([relative_of(int(c)) for c in tonic]))]
+    got_l = got_all.tolist()
+    for name, idx in hyps:
+        chord_hit = torch.zeros(B, n_bars, dtype=torch.bool)
+        root_hit = torch.zeros(B, n_bars, dtype=torch.bool)
+        qual_hit = torch.zeros(B, n_bars, dtype=torch.bool)
+        want = torch.zeros(B, n_bars, dtype=torch.long)
+        for b in range(B):
+            t = int(idx[b])
+            for k in range(n_bars):
+                bar = bar0 + k
+                c0 = bar - bar % 4
+                allowed = rules.allowed_chords(t, got_l[b][c0:bar], bar % 4)
+                g = got_l[b][bar]
+                v = bool(voiced[b, bar])
+                chord_hit[b, k] = v and g in allowed
+                same_root = [a for a in allowed if a % 12 == g % 12]
+                root_hit[b, k] = bool(same_root)
+                qual_hit[b, k] = v and any((a >= 12) == (g >= 12) for a in allowed)
+                # the chord the rule asks for: the one played if allowed, else
+                # the allowed chord on the played root, else the commonest
+                want[b, k] = (g if g in allowed else same_root[0] if same_root
+                              else min(allowed))
+        out[f'{name}/chord_acc'] = chord_hit.float().mean(1)
+        out[f'{name}/root_acc'] = root_hit.float().mean(1)
+        out[f'{name}/qual_acc'] = qual_hit.float().mean(1)
+        out[f'_{name}/whole'] = chord_hit.all(1)
+        if name == 'rule':
+            out['_per_bar'] = chord_hit.float()
+            out['_phases'] = (torch.arange(n_bars) + bar0) % N_POS
+            out['_ct_hits'], out['_ct_notes'] = chord_tone_counts(gen, spc, want.to(gen.device))
+    out['unvoiced'] = (~voiced[:, bar0:]).float().mean(1)
+    verdict = torch.full((B,), len(HYPOTHESES), dtype=torch.long)
+    for i in reversed(range(len(HYPOTHESES))):
+        verdict[out[f'_{HYPOTHESES[i]}/whole']] = i
+    for i, v in enumerate(VERDICTS):
+        out[f'whole/{v}'] = (verdict == i).float()
+    out['_verdict'] = verdict
+    out['_got'] = got_all[:, bar0:]
+    cyc = []
+    for b in range(B):
+        row = []
+        for c0 in range(0, n_all - 3, 4):
+            if c0 < bar0:
+                continue                         # only cycles generated whole
+            r = rules.cycle_rule(int(tonic[b]), got_l[b][c0:c0 + 4])
+            row.append(-1 if r is None or not bool(voiced[b, c0:c0 + 4].all()) else r)
+        cyc.append(row)
+    out['_cycle_rule'] = cyc
+    return out
+
+
 # ---------------------------------------------------------------------------
 
 def eval_entry(label, model, is_adapter, base, pool, rule, args, device,
@@ -326,10 +396,18 @@ def eval_entry(label, model, is_adapter, base, pool, rule, args, device,
             gen = proc[:, args.n_prompt_beats:total]
         else:
             gen = generate(model, is_adapter, prompt, total, args.temperature, device)
-        sc = score(gen, tn, rule, args.n_prompt_beats, spc, extra)
+        if isinstance(rule, V7Rules):
+            sc = score_v7(prompt, gen, tn.cpu(), rule, args.n_prompt_beats, spc)
+        else:
+            sc = score(gen, tn, rule, args.n_prompt_beats, spc, extra)
         out[tonic] = {k: float(v.mean()) for k, v in sc.items()
                       if not k.startswith('_')}
         out[tonic]['n'] = len(items)
+        if '_cycle_rule' in sc:
+            # v7: which progression each fully generated cycle played
+            cnt = collections.Counter(r for row in sc['_cycle_rule'] for r in row)
+            out[tonic]['cycles'] = {('none' if r < 0 else rule.rules[r]): n
+                                    for r, n in cnt.items()}
         # Chord tones against the RULE cadence, pooled over this tonic's
         # prompts: note counts per generated bar, summed later across tonics
         # so every note weighs the same.
@@ -614,7 +692,7 @@ def main():
                    choices=['harmonic', 'natural'])
     p.add_argument('--rule_view', default='root_next')
     p.add_argument('--rule_mode', default='chord_compiled',
-                   choices=['chord', 'chord_compiled'],
+                   choices=['chord', 'chord_compiled', 'ruleset_compiled'],
                    help='the rule model the adapters trained with. Both give '
                         'identical rule streams on the generation path, so an '
                         'older chord checkpoint also scores correctly under '
@@ -637,7 +715,15 @@ def main():
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     total = args.n_prompt_beats + args.n_gen_beats
-    rule = ChordTracrRuleModel(minor_pattern=args.minor_pattern)
+    if args.rule_mode == 'ruleset_compiled':
+        # v7: the rule SET, scored per bar against the progressions still
+        # possible in its cycle (score_v7).
+        if args.corrupt_tonic:
+            sys.exit('--corrupt_tonic is not defined for the v7 rule set: its '
+                     'rule model reads the tonic from the stream, not the prompt')
+        rule = V7Rules(minor_pattern=args.minor_pattern)
+    else:
+        rule = ChordTracrRuleModel(minor_pattern=args.minor_pattern)
 
     ft = f'{args.data_prefix}_finetune.pt'
     us = f'{args.data_prefix}_unseen.pt'
@@ -761,6 +847,22 @@ def main():
             cnt = [round(sum(pc[c][f'whole/{v}'] * pc[c]['n'] for c in cs))
                    for v in VERDICTS]
             print(f'  {label:<24}' + ''.join(f'{x:>10d}' for x in cnt) + f'{n:>7d}')
+
+    if isinstance(rule, V7Rules):
+        print('\nv7: which progression did each fully generated 4-bar cycle play?')
+        print('  (fraction of cycles; none = no progression of the set)')
+        names = list(rule.rules) + ['none']
+        for part, chords in (('all', None), ('finetune', seen), ('unseen', unseen)):
+            print(f'  [{part}]')
+            print(f'  {"model":<24}' + ''.join(f'{v:>12}' for v in names) + f'{"cycles":>8}')
+            for label, pc in per_chord_all.items():
+                cs = sorted(pc) if chords is None else [c for c in chords if c in pc]
+                tot = collections.Counter()
+                for c in cs:
+                    tot.update(pc[c].get('cycles', {}))
+                n = sum(tot.values())
+                print(f'  {label:<24}' + ''.join(f'{tot[v] / max(n, 1):>12.3f}' for v in names)
+                      + f'{n:>8d}')
 
     if args.corrupt_tonic:
         print(f'\nINTERVENTION: the rule model was fed a {args.corrupt_tonic} '

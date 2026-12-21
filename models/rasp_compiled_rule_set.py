@@ -92,15 +92,25 @@ def build_real(minor_pattern: str = 'harmonic') -> torch.Tensor:
     return real
 
 
-def reference_next(tonic: int, played: list[int], target_bar: int, prog, real,
-                   weights) -> torch.Tensor:
-    """Plain-Python statement of the rule: (24,) next-chord distribution for
-    the bar `target_bar` of a cycle whose earlier bars played `played`."""
+def _same(a: int, b: int, match: str) -> bool:
+    return a == b if match == 'chord' else a % N_ROOTS == b % N_ROOTS
+
+
+def alive_rules(tonic: int, played: list[int], prog, real, match: str = 'chord') -> list[int]:
+    """Rules whose bars 0..len(played)-1 are the chords `played`; all rules
+    when none fits (the fallback)."""
     R = prog.shape[0]
     alive = [r for r in range(R)
-             if all(real[tonic, prog[r, b]] == ch for b, ch in enumerate(played))]
-    if not alive:
-        alive = list(range(R))
+             if all(_same(int(real[tonic, prog[r, b]]), int(ch), match)
+                    for b, ch in enumerate(played))]
+    return alive or list(range(R))
+
+
+def reference_next(tonic: int, played: list[int], target_bar: int, prog, real,
+                   weights, match: str = 'chord') -> torch.Tensor:
+    """Plain-Python statement of the rule: (24,) next-chord distribution for
+    the bar `target_bar` of a cycle whose earlier bars played `played`."""
+    alive = alive_rules(tonic, played, prog, real, match)
     z = sum(weights[r] for r in alive)
     out = torch.zeros(N_CHORDS)
     for r in alive:
@@ -124,8 +134,17 @@ class RaspCompiledRuleSet(nn.Module):
         minor_pattern:      str   = 'harmonic',
         rule_weights:       tuple[float, ...] | None = None,
         max_seq_len:        int   = 1024,
+        match:              str   = 'chord',
     ):
+        """match: how a played bar is compared with a rule's bar. 'chord'
+        needs the exact triad; 'root' only its root, which already tells the
+        progressions apart (I 0, ii 2, IV 5, V 7, vi 9 / VI 8 semitones above
+        the tonic) and does not depend on reading the bar's third -- the
+        choice for generation, where the bar is still being written."""
         super().__init__()
+        if match not in ('chord', 'root'):
+            raise ValueError(f"match must be 'chord' or 'root', got {match!r}")
+        self.match = match
         for r in rules:
             if r not in PROGRESSIONS:
                 raise ValueError(f'unknown progression {r!r}; known: {sorted(PROGRESSIONS)}')
@@ -200,11 +219,15 @@ class RaspCompiledRuleSet(nn.Module):
         rows, outs = [], []
         for c in range(V):
             for n in range(N_NUM):
-                w = torch.zeros(d)
-                w[KEY_BASE + c] = w[TOK_BASE + int(real[c, n])] = w[blocks['DB']] = 1.0
-                o = torch.zeros(d)
-                o[blocks['OBS'] + n] = 1.0
-                rows.append((w, -2.0)); outs.append(o)
+                ch = int(real[c, n])
+                toks = ([ch] if match == 'chord' else
+                        [chord_index(ch % N_ROOTS, False), chord_index(ch % N_ROOTS, True)])
+                for x in toks:
+                    w = torch.zeros(d)
+                    w[KEY_BASE + c] = w[TOK_BASE + x] = w[blocks['DB']] = 1.0
+                    o = torch.zeros(d)
+                    o[blocks['OBS'] + n] = 1.0
+                    rows.append((w, -2.0)); outs.append(o)
         self._mlp('M1', rows, outs)
 
         # --- MLP 2: mismatch_r = downbeat AND obs != PROG[r][phase] ----------
