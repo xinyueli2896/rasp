@@ -347,16 +347,35 @@ def score_v7(prompt: torch.Tensor, gen: torch.Tensor, tonic: torch.Tensor,
         out[f'whole/{v}'] = (verdict == i).float()
     out['_verdict'] = verdict
     out['_got'] = got_all[:, bar0:]
-    cyc = []
+    # v7's main metric: is each 4-bar cycle LEGAL -- do its four chords, as
+    # exact voiced triads, equal one of the progressions on the tonic? Which
+    # chord a bar should be depends on the progression its cycle follows, so
+    # the cycle, not the bar, is the unit that is right or wrong. Bars of the
+    # prompt count as the tonic chord they are given as (bar 0 = I by
+    # construction); generated bars as read, an unvoiced bar making its cycle
+    # illegal. With a 1-bar prompt and 7 generated bars: cycle 1 = bars 0-3
+    # (prompt + 3 generated), cycle 2 = bars 4-7.
+    cyc, legal = [], torch.zeros(B, (n_all + 3) // 4)
+    n_cyc = n_all // 4
     for b in range(B):
+        t = int(tonic[b])
         row = []
-        for c0 in range(0, n_all - 3, 4):
-            if c0 < bar0:
-                continue                         # only cycles generated whole
-            r = rules.cycle_rule(int(tonic[b]), got_l[b][c0:c0 + 4])
-            row.append(-1 if r is None or not bool(voiced[b, c0:c0 + 4].all()) else r)
+        for j in range(n_cyc):
+            c0 = 4 * j
+            chords = [t if k < bar0 and k == 0 else got_l[b][k] for k in range(c0, c0 + 4)]
+            ok_voiced = all(k < bar0 or bool(voiced[b, k]) for k in range(c0, c0 + 4))
+            r = rules.cycle_rule(t, chords)
+            r = r if (r is not None and ok_voiced) else -1
+            legal[b, j] = float(r >= 0)
+            row.append(r)
         cyc.append(row)
+    legal = legal[:, :n_cyc]
+    out['cycle/legal'] = legal.mean(1)                    # fraction of a sequence's cycles
+    out['cycle/all_legal'] = legal.all(1).float()         # every cycle legal
+    for j in range(n_cyc):
+        out[f'cycle/legal_c{j + 1}'] = legal[:, j]
     out['_cycle_rule'] = cyc
+    out['_voiced'] = voiced[:, bar0:]
     return out
 
 
@@ -406,7 +425,7 @@ def eval_entry(label, model, is_adapter, base, pool, rule, args, device,
         if '_cycle_rule' in sc:
             # v7: which progression each fully generated cycle played
             cnt = collections.Counter(r for row in sc['_cycle_rule'] for r in row)
-            out[tonic]['cycles'] = {('none' if r < 0 else rule.rules[r]): n
+            out[tonic]['cycles'] = {('illegal' if r < 0 else rule.rules[r]): n
                                     for r, n in cnt.items()}
         # Chord tones against the RULE cadence, pooled over this tonic's
         # prompts: note counts per generated bar, summed later across tonics
@@ -448,9 +467,16 @@ def eval_entry(label, model, is_adapter, base, pool, rule, args, device,
                     pat = f'_{PATTERNS[int(it[3])]}' if len(it) > 3 else ''
                     name = f'chord_{CHORD_NAMES[tonic]}{pat}_p{j}_{v}.mid'
                     write_midi(both[j], base.tokenizer, os.path.join(d, name))
-                    bars = ' '.join(CHORD_NAMES[int(c)] for c in sc['_got'][j])
+                            # a bar with no third reads as major; '?' marks it unvoiced
+                    vo = sc.get('_voiced')
+                    bars = ' '.join(CHORD_NAMES[int(c)] + ('' if vo is None or bool(vo[j, k]) else '?')
+                                    for k, c in enumerate(sc['_got'][j]))
+                    cyc = ''
+                    if '_cycle_rule' in sc:
+                        cyc = '\t' + ' | '.join('illegal' if r < 0 else rule.rules[r]
+                                                for r in sc['_cycle_rule'][j])
                     f.write(f'{name}\t{CHORD_NAMES[tonic]}\t{v}\t'
-                            f'{fname}:{song}\t{bars}\n')
+                            f'{fname}:{song}\t{bars}{cyc}\n')
     return out
 
 
@@ -849,9 +875,24 @@ def main():
             print(f'  {label:<24}' + ''.join(f'{x:>10d}' for x in cnt) + f'{n:>7d}')
 
     if isinstance(rule, V7Rules):
-        print('\nv7: which progression did each fully generated 4-bar cycle play?')
-        print('  (fraction of cycles; none = no progression of the set)')
-        names = list(rule.rules) + ['none']
+        print('\nv7 MAIN METRIC: 4-bar cycle legality -- a cycle is legal when its four')
+        print('  chords (exact voiced triads) are one of the progressions on the tonic.')
+        print('  c1 = bars 0-3 (bar 0 is the prompt, counted as the tonic), c2 = bars 4-7;')
+        print('  both = every cycle of the sequence legal (fraction of sequences)')
+        cyc_keys = sorted(k for k in next(iter(next(iter(per_chord_all.values())).values()))
+                          if k.startswith('cycle/legal_c'))
+        print(f'  {"model":<24}' + ''.join(
+            f'{p + " " + ("both" if k == "cycle/all_legal" else k.split("_")[-1]):>11}'
+            for p in ('all', 'fine', 'uns') for k in cyc_keys + ['cycle/all_legal']))
+        for label, pc in per_chord_all.items():
+            cells = []
+            for chords in (None, seen, unseen):
+                cs = sorted(pc) if chords is None else [c for c in chords if c in pc]
+                cells += [row(pc, cs, k) for k in cyc_keys + ['cycle/all_legal']]
+            print(f'  {label:<24}' + ''.join(f'{x:>11.3f}' for x in cells))
+        print('\nv7: which progression did each 4-bar cycle play? (c1 and c2 pooled;')
+        print('  fraction of cycles; illegal = no progression of the set)')
+        names = list(rule.rules) + ['illegal']
         for part, chords in (('all', None), ('finetune', seen), ('unseen', unseen)):
             print(f'  [{part}]')
             print(f'  {"model":<24}' + ''.join(f'{v:>12}' for v in names) + f'{"cycles":>8}')
